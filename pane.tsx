@@ -14,6 +14,7 @@ import styles from "./pane.module.css";
 import { Screen } from "./screen.tsx";
 import { useLive } from "./use-live.ts";
 import { ardiaWeb } from "./web-plugin.ts";
+import { clampZoom, scaleOf, ZoomControl, ZoomSlot } from "./zoom.tsx";
 
 type Button = "unbind" | "take" | "handBack" | "back" | "forward" | "reload" | "show" | "forgetHost";
 
@@ -406,6 +407,9 @@ type SharedProps = {
 
 function Shared({ calls, tab, live, attempt, pick }: SharedProps) {
 	const [draft, setDraft] = useState<string>();
+	const [zoom, setZoom] = usePageSlot(ZoomSlot);
+	const [room, setRoom] = useState({ width: 0, height: 0 });
+	const scale = scaleOf(zoom, live.size, room);
 	const yours = tab.control === "you";
 	const press = (button: Button) => () => attempt(calls.press(button));
 	const cover =
@@ -433,6 +437,7 @@ function Shared({ calls, tab, live, attempt, pick }: SharedProps) {
 				<button type="button" title="New tab" aria-label="New tab" onClick={() => pick("new")}>
 					<AddIcon />
 				</button>
+				<ZoomControl zoom={zoom} scale={scale} set={setZoom} />
 			</div>
 			<form
 				className={styles.row}
@@ -467,7 +472,14 @@ function Shared({ calls, tab, live, attempt, pick }: SharedProps) {
 				</button>
 			</form>
 			<div className={styles.stage}>
-				<Screen canvas={live.canvas} size={live.size} send={live.send} />
+				<Screen
+					canvas={live.canvas}
+					size={live.size}
+					scale={scale}
+					onZoom={(to) => setZoom(clampZoom(to))}
+					onRoom={setRoom}
+					send={live.send}
+				/>
 				{cover && (
 					<div className={styles.cover}>
 						<p>{cover}</p>

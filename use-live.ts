@@ -8,7 +8,7 @@ export function useLive(attach: () => Promise<string>) {
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const socket = useRef<WebSocket>(undefined);
 	/** The web page's size in its own CSS pixels: what input positions are in. */
-	const size = useRef({ width: 0, height: 0 });
+	const [size, setSize] = useState({ width: 0, height: 0 });
 	const [state, setState] = useState<PaneState>();
 	const [error, setError] = useState("");
 	const address = useEffectEvent(attach);
@@ -37,7 +37,10 @@ export function useLive(attach: () => Promise<string>) {
 						return;
 					}
 					drawing = drawing
-						.then(() => draw(data as ArrayBuffer, canvas.current, size.current))
+						.then(() => draw(data as ArrayBuffer, canvas.current))
+						.then((drawn) =>
+							setSize((was) => (was.width === drawn.width && was.height === drawn.height ? was : drawn)),
+						)
 						.catch(() => {})
 						.then(() => {
 							if (next.readyState === WebSocket.OPEN) next.send(JSON.stringify({ type: "ack" }));
@@ -69,16 +72,15 @@ export function useLive(attach: () => Promise<string>) {
 	return { canvas, size, state, error, send };
 }
 
-/** Draws one frame message: the page's width and height as 16-bit numbers, then a JPEG. */
-async function draw(data: ArrayBuffer, canvas: HTMLCanvasElement | null, size: { width: number; height: number }) {
+/** Draws one frame message: the page's width and height as 16-bit numbers, then a JPEG. Answers that size. */
+async function draw(data: ArrayBuffer, canvas: HTMLCanvasElement | null) {
 	const head = new DataView(data);
 	const picture = await createImageBitmap(new Blob([new Uint8Array(data, 4)], { type: "image/jpeg" }));
-	size.width = head.getUint16(0);
-	size.height = head.getUint16(2);
 	if (canvas) {
 		if (canvas.width !== picture.width) canvas.width = picture.width;
 		if (canvas.height !== picture.height) canvas.height = picture.height;
 		canvas.getContext("2d")?.drawImage(picture, 0, 0);
 	}
 	picture.close();
+	return { width: head.getUint16(0), height: head.getUint16(2) };
 }

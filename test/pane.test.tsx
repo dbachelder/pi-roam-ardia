@@ -6,6 +6,7 @@ import { fireEvent } from "@testing-library/dom";
 import type { PaneInput, PaneState } from "../contract.ts";
 import { ArdiaPane, addressOf, type Calls, type MachineChoice } from "../pane.tsx";
 import { Screen } from "../screen.tsx";
+import { scaleOf } from "../zoom.tsx";
 
 let page: PageStandIns;
 const NodeSocket = globalThis.WebSocket;
@@ -205,17 +206,47 @@ it("shows who has control, takes and hands it back, and says why nothing shows",
 
 it("maps the mouse to the web page's pixels, and keys, chords and paste to its focus", async () => {
 	const sent: PaneInput[] = [];
+	const zoomed: number[] = [];
 	const canvas = { current: null as HTMLCanvasElement | null };
 	page.render(
-		<Screen canvas={canvas} size={{ current: { width: 1000, height: 800 } }} send={(input) => sent.push(input)} />,
+		<Screen
+			canvas={canvas}
+			size={{ width: 1000, height: 800 }}
+			scale={0.5}
+			onZoom={(scale) => zoomed.push(scale)}
+			onRoom={() => {}}
+			send={(input) => sent.push(input)}
+		/>,
 	);
 	const surface = await page.screen.findByRole("application");
+	const picture = canvas.current!;
 	// React's effects of the first commit: the wheel's listener.
 	await new Promise((resolve) => setImmediate(resolve));
 	canvas.current!.getBoundingClientRect = () => new DOMRect(10, 20, 500, 400);
-	fireEvent.mouseDown(surface, { clientX: 60, clientY: 120, detail: 2 });
+	// No layout here to stop the picture at its edges: it is at its right one, with 30 pixels left below.
+	let top = 0;
+	Object.defineProperties(surface, {
+		scrollLeft: { get: () => 0, set: () => {} },
+		scrollTop: {
+			get: () => top,
+			set: (to: number) => {
+				top = Math.min(30, to);
+			},
+		},
+	});
+	fireEvent.wheel(surface, { deltaY: 100 });
+	assert.deepEqual([top, sent], [30, []]);
+	// Beside the picture, as on a scrollbar: not the page's.
+	fireEvent.mouseDown(surface, { clientX: 5, clientY: 5 });
+	fireEvent.mouseUp(surface, { clientX: 5, clientY: 5 });
+	fireEvent.mouseDown(picture, { clientX: 60, clientY: 120, detail: 2 });
 	fireEvent.mouseUp(surface, { clientX: 9999, clientY: 0 });
 	fireEvent.wheel(surface, { clientX: 10, clientY: 20, deltaY: 3, deltaMode: 1 });
+	fireEvent.wheel(surface, { clientX: 10, clientY: 20, deltaY: -10, ctrlKey: true });
+	assert.deepEqual(
+		zoomed.map((scale) => scale.toFixed(2)),
+		["0.55"],
+	);
 	fireEvent.keyDown(surface, { key: "Shift", shiftKey: true });
 	fireEvent.keyDown(surface, { key: "A", code: "KeyA", keyCode: 65, shiftKey: true });
 	fireEvent.keyDown(surface, { key: "v", metaKey: true });
@@ -246,6 +277,15 @@ it("maps the mouse to the web page's pixels, and keys, chords and paste to its f
 		{ type: "chord", key: "Meta+a" },
 		{ type: "paste", text: "pasted" },
 	]);
+});
+
+it("shows all of the page or fills the pane with it, and enlarges it only when asked", () => {
+	const wide = { width: 1500, height: 900 };
+	assert.equal(scaleOf("fit", wide, { width: 500, height: 720 }), 1 / 3);
+	assert.equal(scaleOf("fill", wide, { width: 500, height: 720 }), 0.8);
+	assert.equal(scaleOf("fill", wide, { width: 500, height: 2000 }), 1);
+	assert.equal(scaleOf("fit", wide, { width: 3000, height: 2000 }), 1);
+	assert.equal(scaleOf(2, wide, { width: 500, height: 720 }), 2);
 });
 
 it("reads what is typed as an address", () => {

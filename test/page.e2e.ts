@@ -92,6 +92,47 @@ it("shares a tab from the pane, shows it live, and the agent and the person take
 	assert.match(first.text, /textbox .*: ••••/);
 	assert.match(first.text, /\/9j\//);
 
+	// The picture fills the pane; the wheel moves it to its edge, and only then is it the page's.
+	const surface = "document.querySelector(\"[aria-label='Live Ardia tab']\")";
+	const measured = async () =>
+		JSON.parse(
+			String(
+				await browser.evaluate(
+					`(() => { const s = ${surface}, c = s.firstElementChild; return JSON.stringify({ left: s.scrollLeft, most: s.scrollWidth - s.clientWidth, room: s.clientHeight, height: c.clientHeight, width: c.clientWidth }); })()`,
+				),
+			),
+		) as { left: number; most: number; room: number; height: number; width: number };
+	const filled = await measured();
+	assert.ok(filled.most > 100 && Math.abs(filled.room - filled.height) <= 1, JSON.stringify(filled));
+	const middle = await browser.box("[aria-label='Live Ardia tab']");
+	const wheel = (deltaX: number, modifiers = 0, deltaY = 0) =>
+		browser.call("Input.dispatchMouseEvent", {
+			type: "mouseWheel",
+			x: middle.x + middle.width / 2,
+			y: middle.y + middle.height / 2,
+			deltaX,
+			deltaY,
+			modifiers,
+		});
+	await wheel(100);
+	await browser.wait(`${surface}.scrollLeft === 100`);
+	await says("Shared with Pi");
+	await browser.click("[aria-label='Zoom in']");
+	await browser.wait(`${surface}.firstElementChild.clientWidth > ${filled.width}`);
+	await browser.screenshot(`${shots}/zoomed.png`);
+	await wheel(0, 2, 10);
+	await browser.wait(`document.querySelector("[aria-label='Zoom']").selectedOptions[0].text === "90%"`);
+	await browser.evaluate(
+		`(() => { const s = document.querySelector("[aria-label='Zoom']"); s.value = "fit"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`,
+	);
+	await browser.wait(`${surface}.scrollWidth === ${surface}.clientWidth`);
+	await browser.screenshot(`${shots}/fit.png`);
+	await browser.evaluate(
+		`(() => { const s = document.querySelector("[aria-label='Zoom']"); s.value = "fill"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`,
+	);
+	await browser.wait(`${surface}.firstElementChild.clientWidth >= ${filled.width - 2}`);
+	await browser.evaluate(`${surface}.scrollLeft = 0`);
+
 	// The person clicks the page's button in the picture: control is theirs, the agent is refused until handed back.
 	const box = await browser.box("[aria-label='Live Ardia tab'] canvas");
 	const at = JSON.parse(

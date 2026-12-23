@@ -32,7 +32,9 @@ address for a new one. A sleeping tab wakes when you pick it, and Ardia keeps it
   shared before stays open.
 - Profiles in the list fold.
 - The picture is live. Click, scroll, type and paste in it.
-- Doing so takes control: the agent's running command is cancelled and it waits until you press **Hand back to Pi**.
+- The page keeps the size it has in Ardia. **Fill pane** shows it as tall as the pane, **Whole page** all of it; or
+  zoom with **−** and **+**, a pinch, or Control and the wheel. Scrolling moves over the picture first, then the page.
+- Clicking, scrolling the page or typing takes control: the agent's running command is cancelled and it waits until you press **Hand back to Pi**.
   Moving the mouse over the picture doesn't. Neither does using the tab in Ardia itself: press **Take control** first.
 - **Show in Ardia** brings the tab to the front there.
 - **Unbind** ends the sharing. The tab stays open.
