@@ -1,17 +1,20 @@
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, RefreshIcon } from "@earendil-works/pi-roam/v1/web";
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, PublicIcon, RefreshIcon } from "@earendil-works/pi-roam/v1/web";
 import { useCallback, useEffect, useState } from "react";
-import type { PaneState, TabRow } from "./contract.ts";
+import type { PaneState, ProfileTabs, TabIcon } from "./contract.ts";
 import styles from "./pane.module.css";
 import { Screen } from "./screen.tsx";
 import { useLive } from "./use-live.ts";
 
 type Button = "unbind" | "take" | "handBack" | "back" | "forward" | "reload" | "show" | "forgetHost";
 
+type Open = { tab: string } | { url: string; profile?: string };
+
 /** The server's methods as the pane calls them; each rejects with words for the person. */
 export type Calls = {
 	attach(): Promise<string>;
-	tabs(host: string): Promise<readonly TabRow[]>;
-	bind(host: string, open: { tab: string } | { url: string }): Promise<void>;
+	tabs(host: string): Promise<readonly ProfileTabs[]>;
+	icons(host: string): Promise<readonly TabIcon[]>;
+	bind(host: string, open: Open): Promise<void>;
 	press(button: Button, host?: string): Promise<void>;
 	navigate(url: string): Promise<void>;
 };
@@ -55,21 +58,45 @@ export function ArdiaPane({ calls }: { calls: Calls }) {
 
 type Attempt = (work: Promise<unknown>) => void;
 
+/** Ardia's names for its profile colours; another profile has its own #rrggbb. */
+const COLORS: Readonly<Record<string, string>> = {
+	plum: "#c07a98",
+	blue: "#4691c3",
+	purple: "#7873af",
+	pink: "#d37b8b",
+	red: "#c1575c",
+	orange: "#d87249",
+	yellow: "#e3ac38",
+	green: "#3eb489",
+	neutral: "#8e8e93",
+};
+
 function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly string[]; attempt: Attempt }) {
 	const [host, setHost] = useState(hosts.at(-1) ?? "");
 	const [adding, setAdding] = useState(false);
-	const [rows, setRows] = useState<readonly TabRow[]>();
+	const [profiles, setProfiles] = useState<readonly ProfileTabs[]>();
+	/** By tab id. */
+	const [icons, setIcons] = useState<ReadonlyMap<string, string>>(new Map());
+	/** The profile a new tab opens in, once one was picked. */
+	const [into, setInto] = useState<string>();
 	const [failed, setFailed] = useState("");
-	const [sharing, setSharing] = useState(false);
+	/** The tab being shared, or "new". */
+	const [sharing, setSharing] = useState<string>();
 	const [filter, setFilter] = useState("");
 	const load = useCallback(
 		(at: string) => {
-			setRows(undefined);
+			setProfiles(undefined);
 			setFailed("");
 			let current = true;
 			calls.tabs(at).then(
-				(tabs) => current && setRows(tabs),
+				(read) => current && setProfiles(read),
 				(reason: unknown) => current && setFailed(reason instanceof Error ? reason.message : String(reason)),
+			);
+			// Without them the list is as good: a globe stands in.
+			calls.icons(at).then(
+				(read) =>
+					current && setIcons(new Map(read.flatMap(({ icon, tabs }) => tabs.map((tab) => [tab, icon] as const)))),
+				() => {},
 			);
 			return () => {
 				current = false;
@@ -78,12 +105,18 @@ function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly strin
 		[calls],
 	);
 	useEffect(() => load(host), [load, host]);
-	function share(open: { tab: string } | { url: string }) {
-		setSharing(true);
-		attempt(calls.bind(host, open).finally(() => setSharing(false)));
+	const chosen = profiles?.find(({ id }) => id === into) ?? profiles?.find(({ isDefault }) => isDefault);
+	function share(open: Open) {
+		setSharing("tab" in open ? open.tab : "new");
+		attempt(calls.bind(host, open).finally(() => setSharing(undefined)));
 	}
 	const words = filter.toLowerCase();
-	const shown = rows?.filter((row) => `${row.title} ${row.url}`.toLowerCase().includes(words));
+	const shown = profiles
+		?.map((profile) => ({
+			...profile,
+			tabs: profile.tabs.filter((row) => `${row.title} ${row.url}`.toLowerCase().includes(words)),
+		}))
+		.filter(({ tabs }) => tabs.length > 0);
 	return (
 		<div className={styles.picker}>
 			<div className={styles.row}>
@@ -130,7 +163,7 @@ function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly strin
 				className={styles.row}
 				onSubmit={(event) => {
 					event.preventDefault();
-					if (filter.trim()) share({ url: addressOf(filter) });
+					if (filter.trim()) share({ url: addressOf(filter), profile: chosen?.id });
 				}}
 			>
 				<input
@@ -141,8 +174,23 @@ function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly strin
 					value={filter}
 					onChange={(event) => setFilter(event.target.value)}
 				/>
-				<button type="submit" disabled={!filter.trim() || sharing}>
-					New tab
+				{profiles && profiles.length > 1 && (
+					<select
+						className={styles.into}
+						aria-label="Profile for a new tab"
+						title="Profile for a new tab"
+						value={chosen?.id}
+						onChange={(event) => setInto(event.target.value)}
+					>
+						{profiles.map(({ id, name }) => (
+							<option key={id} value={id}>
+								{name}
+							</option>
+						))}
+					</select>
+				)}
+				<button type="submit" disabled={!filter.trim() || sharing !== undefined}>
+					{sharing === "new" ? "Opening…" : "New tab"}
 				</button>
 			</form>
 			{failed ? (
@@ -163,18 +211,37 @@ function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly strin
 			) : shown === undefined ? (
 				<div className={styles.empty}>Reading tabs…</div>
 			) : shown.length === 0 ? (
-				<div className={styles.empty}>{rows?.length ? "No tab matches." : "No web pages are open there."}</div>
+				<div className={styles.empty}>{filter ? "No tab matches." : "No web pages are open there."}</div>
 			) : (
-				<ul className={styles.tabs}>
-					{shown.map((row) => (
-						<li key={row.id}>
-							<button type="button" disabled={sharing} title={row.url} onClick={() => share({ tab: row.id })}>
-								<span>{row.title}</span>
-								<small>{row.url.replace(/^https?:\/\/(www\.)?/, "")}</small>
-							</button>
-						</li>
+				<div className={styles.tabs}>
+					{shown.map((profile) => (
+						<section key={profile.id} aria-label={profile.name}>
+							<h3>
+								<i style={{ backgroundColor: COLORS[profile.color] ?? profile.color }} />
+								<span>{profile.name}</span>
+								<small>{profile.tabs.length}</small>
+							</h3>
+							<ul>
+								{profile.tabs.map((row) => (
+									<li key={row.id}>
+										<button
+											type="button"
+											disabled={sharing !== undefined}
+											title={row.url}
+											onClick={() => share({ tab: row.id })}
+										>
+											{icons.has(row.id) ? <img src={icons.get(row.id)} alt="" /> : <PublicIcon size={16} />}
+											<span>{row.title}</span>
+											<small>
+												{sharing === row.id ? "Opening…" : row.url.replace(/^https?:\/\/(www\.)?/, "")}
+											</small>
+										</button>
+									</li>
+								))}
+							</ul>
+						</section>
 					))}
-				</ul>
+				</div>
 			)}
 			<p className={styles.note}>
 				Pi sees and uses only the tab you pick, signed in as you. It stays yours in Ardia, and stays open when you

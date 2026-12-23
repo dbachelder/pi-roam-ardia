@@ -68,6 +68,11 @@ it("shares a tab from the pane, shows it live, and the agent and the person take
 	await press("Ardia tab");
 	await browser.wait(`document.querySelector("[aria-label^='Find a tab']") !== null`);
 	await browser.wait(`!document.body.innerText.includes("Reading tabs")`);
+	// The icons come after the list; a page Ardia has none for shows a globe.
+	await new Promise((resolve) => setTimeout(resolve, 800));
+	await browser.colorScheme("dark");
+	await browser.screenshot(`${shots}/picker-dark.png`);
+	await browser.colorScheme("light");
 	await browser.screenshot(`${shots}/picker.png`);
 	await browser.type("[aria-label^='Find a tab']", `${url}?page-e2e`);
 	await press("New tab");

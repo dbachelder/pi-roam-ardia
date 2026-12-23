@@ -51,7 +51,8 @@ function Connected({ session }: { session: SessionId }) {
 		}
 		return {
 			attach: async () => (await run((ctx) => remote.attach({}, ctx))).url,
-			tabs: async (host) => (await run((ctx) => remote.tabs({ host }, ctx))).tabs,
+			tabs: async (host) => (await run((ctx) => remote.tabs({ host }, ctx))).profiles,
+			icons: async (host) => (await run((ctx) => remote.icons({ host }, ctx))).icons,
 			bind: async (host, open) => void (await run((ctx) => remote.bind({ host, open }, ctx))),
 			press: async (button, host) => void (await run((ctx) => remote.press({ button, host }, ctx))),
 			navigate: async (url) => void (await run((ctx) => remote.navigate({ url }, ctx))),

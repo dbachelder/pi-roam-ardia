@@ -21,7 +21,8 @@ Nothing else is opened or installed: no DevTools port, no relay. Every command a
 
 ## Use
 
-**+** beside the chat, then **Ardia tab**. Pick an open tab, or enter an address for a new one.
+**+** beside the chat, then **Ardia tab**. Pick an open tab, listed by profile with the last used first, or enter an
+address for a new one. A sleeping tab wakes when you pick it, and Ardia keeps it awake while you or the agent use it.
 
 - The picture is live. Click, scroll, type and paste in it.
 - Doing so takes control: the agent's running command is cancelled and it waits until you press **Hand back to Pi**.

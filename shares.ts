@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionId } from "@earendil-works/pi-roam/v1";
-import type { PaneState, TabRow } from "./contract.ts";
+import type { PaneState } from "./contract.ts";
 import { ArdiaError, Machine } from "./machine.ts";
 import { SharedTab } from "./shared-tab.ts";
 
@@ -43,10 +43,6 @@ export class Shares {
 		return new Machine(host, this.#cli);
 	}
 
-	tabs(host: string): Promise<TabRow[]> {
-		return this.machine(host).tabs();
-	}
-
 	/** The session's tab, none when it shares none. */
 	find(session: SessionId): SharedTab | undefined {
 		const live = this.#tabs.get(session);
@@ -67,9 +63,13 @@ export class Shares {
 		return tab;
 	}
 
-	async bind(session: SessionId, host: string, open: { tab: string } | { url: string }): Promise<void> {
+	async bind(
+		session: SessionId,
+		host: string,
+		open: { tab: string } | { url: string; profile?: string },
+	): Promise<void> {
 		const machine = this.machine(host);
-		const id = "tab" in open ? open.tab : await machine.open(open.url);
+		const id = "tab" in open ? open.tab : await machine.open(open.url, open.profile);
 		await this.unbind(session);
 		const tab = new SharedTab(machine, id, nameOf(session));
 		try {

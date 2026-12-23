@@ -25,8 +25,16 @@ const target = str({ min: 1, max: 4096, pattern: "^[^-]" });
 const url = str({ min: 1, max: 65536, pattern: "^https?://" });
 const key = str({ min: 1, max: 64, pattern: "^[^-]|^-$" });
 
-export const TabRow = obj({ id: str(), title: str(), url: str(), active: bool(), asleep: bool() });
+export const TabRow = obj({ id: str(), title: str(), url: str() });
 export type TabRow = Static<typeof TabRow>;
+
+/** One Ardia profile and its open web pages, the last used first; `color` is one of Ardia's names or #rrggbb. */
+export const ProfileTabs = obj({ id: str(), name: str(), color: str(), isDefault: bool(), tabs: arr(TabRow) });
+export type ProfileTabs = Static<typeof ProfileTabs>;
+
+/** A page icon as a data: address, and the tabs that show it. */
+export const TabIcon = obj({ icon: str(), tabs: arr(str()) });
+export type TabIcon = Static<typeof TabIcon>;
 
 /** What the agent may do in the bound tab, each with its parameters. */
 export const TOOLS = {
@@ -61,10 +69,21 @@ export const Ardia = ardiaPlugin.remote("ardia", {
 	admission: obj({}),
 	state: {},
 	methods: {
-		/** The owner's: Ardia's open tabs on `host`. */
-		tabs: method(obj({ host: Host }), obj({ tabs: arr(TabRow) })),
-		/** The owner's: shares an open tab, or a new one at `url`, with this session. */
-		bind: method(obj({ host: Host, open: union([obj({ tab: str({ min: 1, max: 128 }) }), obj({ url })]) }), Done),
+		/** The owner's: Ardia's profiles on `host`, with their open tabs. */
+		tabs: method(obj({ host: Host }), obj({ profiles: arr(ProfileTabs) })),
+		/** The owner's: those tabs' icons, as far as Ardia has them; apart, as reading them takes longer. */
+		icons: method(obj({ host: Host }), obj({ icons: arr(TabIcon) })),
+		/** The owner's: shares an open tab, or a new one at `url` in `profile`, with this session. */
+		bind: method(
+			obj({
+				host: Host,
+				open: union([
+					obj({ tab: str({ min: 1, max: 128 }) }),
+					obj({ url, profile: opt(str({ min: 1, max: 128 })) }),
+				]),
+			}),
+			Done,
+		),
 		/** The owner's: a button of the pane. Unbind leaves the tab open in Ardia. */
 		press: method(
 			obj({

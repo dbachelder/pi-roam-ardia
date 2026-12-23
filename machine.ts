@@ -4,9 +4,11 @@
 
 import { type ChildProcess, type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { connect, createServer } from "node:net";
-import type { TabRow } from "./contract.ts";
+import type { ProfileTabs, TabIcon } from "./contract.ts";
 
 const TIMEOUT_MS = 20_000;
+/** The largest page icon passed on, in base64 characters. */
+const ICON_LIMIT = 64 * 1024;
 const OUTPUT_LIMIT = 32 * 1024 * 1024;
 /** Non-interactive shells often lack the folder the command installs into. */
 const PATH_LINE = `PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"`;
@@ -55,10 +57,12 @@ export class Machine {
 		return ["ssh", [...SSH_OPTIONS, "--", this.host, ["sh", "-c", script, "sh", ...words].map(quote).join(" ")]];
 	}
 
-	/** Runs `script` to its end; its stdout. The words may hold page data or a token: no error repeats them. */
-	async shell(script: string, words: readonly string[] = [], timeout = TIMEOUT_MS): Promise<string> {
+	/** Runs `script` on `input` to its end; its stdout. The words may hold page data or a token: no error repeats them. */
+	async shell(script: string, words: readonly string[] = [], timeout = TIMEOUT_MS, input = ""): Promise<string> {
 		const [program, args] = this.#command(script, words);
-		const child = spawn(program, args, { stdio: ["ignore", "pipe", "pipe"] });
+		const child = spawn(program, args, { stdio: ["pipe", "pipe", "pipe"] });
+		// A command that ends without reading its input is told by its exit code.
+		child.stdin.on("error", () => {}).end(input);
 		const timer = setTimeout(() => child.kill(), timeout);
 		let out = "";
 		let err = "";
@@ -92,31 +96,67 @@ export class Machine {
 		return JSON.parse(out);
 	}
 
-	/** Web pages open in Ardia, the ones in front first. Ardia itself leaves private windows out. */
-	async tabs(): Promise<TabRow[]> {
-		const answer = (await this.call("tabs.list", {})) as { tabs?: unknown[] } | unknown[];
-		const rows = (Array.isArray(answer) ? answer : (answer.tabs ?? [])) as Partial<
-			TabRow & { customTitle: string | null }
-		>[];
-		return rows
-			.filter((row) => typeof row.id === "string" && /^https?:/.test(row.url ?? ""))
-			.map((row) => ({
-				id: row.id!,
-				title: row.customTitle || row.title || row.url!,
-				url: row.url!,
-				active: row.active === true,
-				asleep: row.asleep === true,
-			}))
-			.sort((a, b) => Number(b.active) - Number(a.active));
+	/** Ardia's profiles in its own order, each with its open web pages. Ardia itself leaves private windows out. */
+	async profiles(): Promise<ProfileTabs[]> {
+		const [profiles, tabs] = (await Promise.all([this.call("profiles.list", {}), this.call("tabs.list", {})])) as [
+			{ id: string; name: string; color?: string | null; default?: boolean }[],
+			{
+				id: string;
+				profile: string;
+				url?: string;
+				title?: string;
+				customTitle?: string | null;
+				lastActiveAt?: number;
+			}[],
+		];
+		const pages = tabs
+			.filter((tab) => /^https?:/.test(tab.url ?? ""))
+			.sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0));
+		return profiles.map(({ id, name, color, default: isDefault }) => ({
+			id,
+			name,
+			color: color ?? "",
+			isDefault: isDefault === true,
+			tabs: pages
+				.filter((tab) => tab.profile === id)
+				.map((tab) => ({ id: tab.id, title: tab.customTitle || tab.title || tab.url!, url: tab.url! })),
+		}));
 	}
 
-	/** Opens `url` in a new tab, in front so it can be drawn at once; its id. */
-	async open(url: string): Promise<string> {
-		const answer = (await this.call("apply", { ops: [{ op: "open", urls: [url], activate: true }] })) as {
-			results?: { tabs?: string[] }[];
-		};
+	/** The open tabs' icons, from what Ardia keeps: nothing is asked of the sites. */
+	async icons(): Promise<TabIcon[]> {
+		const pages = new Map<string, string[]>();
+		for (const { id: profile, tabs } of await this.profiles())
+			for (const { id, url } of tabs) {
+				const params = JSON.stringify({ url, profile });
+				pages.set(params, [...(pages.get(params) ?? []), id]);
+			}
+		if (pages.size === 0) return [];
+		const asked = [...pages.keys()];
+		// One command per page, several at a time over the one connection. Each writes a file, so answers never mix.
+		const one = `n="\${2%% *}"; "$0" call favicons.get --params "\${2#* }" --json > "$1/$n" 2>/dev/null || rm -f "$1/$n"`;
+		const script = `${PATH_LINE}; d=$(mktemp -d) || exit 1; trap 'rm -rf "$d"' EXIT
+xargs -0 -n 1 -P 8 sh -c '${one}' "$1" "$d"
+cd "$d" && for n in *; do [ -s "$n" ] && { printf '%s ' "$n"; tr -d '\\n' < "$n"; echo; }; done; exit 0`;
+		const input = asked.map((params, index) => `${index} ${params}\0`).join("");
+		const icons = new Map<string, string[]>();
+		for (const line of (await this.shell(script, [this.#cli], 60_000, input)).split("\n").filter(Boolean)) {
+			const space = line.indexOf(" ");
+			const { mime, data } = JSON.parse(line.slice(space)) as { mime?: string | null; data?: string | null };
+			if (!data || data.length > ICON_LIMIT || !/^image\/[a-z0-9.+-]+$/.test(mime ?? "")) continue;
+			const icon = `data:${mime};base64,${data}`;
+			icons.set(icon, [...(icons.get(icon) ?? []), ...pages.get(asked[Number(line.slice(0, space))]!)!]);
+		}
+		return [...icons].map(([icon, tabs]) => ({ icon, tabs }));
+	}
+
+	/** Opens `url` in a new tab of `profile` (the default one without it), in front so it can be drawn at once; its id. */
+	async open(url: string, profile?: string): Promise<string> {
+		const answer = (await this.call("apply", {
+			ops: [{ op: "open", urls: [url], activate: true, ...(profile === undefined ? {} : { profile }) }],
+		})) as { results?: { tabs?: string[] }[]; error?: { message?: string } };
 		const tab = answer.results?.[0]?.tabs?.[0];
-		if (tab === undefined) throw new ArdiaError("Ardia opened no tab.");
+		if (tab === undefined) throw new ArdiaError(answer.error?.message ?? "Ardia opened no tab.");
 		return tab;
 	}
 

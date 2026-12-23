@@ -76,28 +76,74 @@
 	flex: 1;
 	min-height: 0;
 }
+.pane .into {
+	flex: none;
+	max-width: 110px;
+}
 .tabs {
 	flex: 1;
 	min-height: 0;
-	margin: 0;
-	padding: 0 6px;
+	padding: 0 6px 6px;
 	overflow: auto;
+}
+.tabs ul {
+	margin: 0;
+	padding: 0;
 	list-style: none;
-}
-.pane .tabs button {
-	flex-direction: column;
-	align-items: stretch;
-	width: 100%;
-	padding: 6px 8px;
-	text-align: start;
-}
-.tabs :is(span, small) {
-	overflow: hidden;
-	text-overflow: ellipsis;
 }
 .tabs small,
 .note {
 	color: var(--muted);
+}
+.tabs h3 {
+	position: sticky;
+	top: 0;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0;
+	padding: 8px;
+	background: var(--semantic-color-background-canvas);
+	font: inherit;
+	font-weight: 600;
+}
+.tabs h3 i {
+	flex: none;
+	width: 10px;
+	height: 10px;
+	margin-inline: 3px;
+	border-radius: 50%;
+}
+.tabs h3 small {
+	font-weight: 400;
+}
+/* The icon beside the title and, below that, the address. */
+.pane .tabs button {
+	display: grid;
+	grid-template-columns: 16px minmax(0, 1fr);
+	column-gap: 10px;
+	align-items: center;
+	justify-content: stretch;
+	width: 100%;
+	padding: 6px 8px;
+	text-align: start;
+}
+.tabs :is(img, svg) {
+	grid-row: span 2;
+	width: 16px;
+	height: 16px;
+	object-fit: contain;
+}
+/* An icon made for the other colour scheme (white on white) keeps an outline. */
+.tabs img {
+	filter: drop-shadow(0 0 0.6px gray) drop-shadow(0 0 0.6px gray);
+}
+.tabs svg {
+	color: var(--muted);
+}
+.tabs :is(span, small) {
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 .note {
 	flex: none;
@@ -133,7 +179,7 @@
 .cover {
 	position: absolute;
 	inset: 0;
-	background: color-mix(in srgb, var(--semantic-color-background-fill-primary-inverse, Canvas) 85%, transparent);
+	background: color-mix(in srgb, var(--semantic-color-background-canvas) 85%, transparent);
 }
 .screen {
 	display: flex;

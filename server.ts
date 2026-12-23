@@ -89,7 +89,11 @@ export default defineFacet((host) => {
 			return {
 				tabs: async ({ host: at }, ctx) => {
 					await checkAccess(things, session, "owner", ctx);
-					return said(async () => ({ tabs: await ready().tabs(at) }));
+					return said(async () => ({ profiles: await ready().machine(at).profiles() }));
+				},
+				icons: async ({ host: at }, ctx) => {
+					await checkAccess(things, session, "owner", ctx);
+					return said(async () => ({ icons: await ready().machine(at).icons() }));
 				},
 				bind: async ({ host: at, open }, ctx) => {
 					await checkAccess(things, session, "owner", ctx);

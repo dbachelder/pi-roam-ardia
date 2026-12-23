@@ -22,6 +22,8 @@ const HOLD_AGAIN_MS = 120_000;
 const TICK_MS = 1500;
 /** How long an unused command session stays open. */
 const IDLE_MS = 600_000;
+/** How long a sleeping tab may take to load. */
+const WAKE_MS = 30_000;
 const LOAD_MS = 30_000;
 const PAUSED = "The person has taken control of this tab. Wait until they hand it back; do not retry in a loop.";
 
@@ -72,7 +74,7 @@ export class SharedTab {
 		const opening = (async () => {
 			const session = this.machine.session(this.#name);
 			try {
-				await session.run(["tab", this.id]);
+				await this.#select(session);
 				return session;
 			} catch (error) {
 				session.kill();
@@ -86,6 +88,23 @@ export class SharedTab {
 		return opening;
 	}
 
+	/** Points `session` at the tab, waking it first when Ardia let it sleep or hasn't loaded it since it started. */
+	async #select(session: CommandSession): Promise<void> {
+		const until = Date.now() + WAKE_MS;
+		for (let woken = false; ; ) {
+			try {
+				await session.run(["tab", this.id]);
+				return;
+			} catch (error) {
+				const { code } = error as ArdiaError;
+				if (Date.now() > until || (code !== "tab_asleep" && !(woken && code === "timeout"))) throw error;
+				if (!woken) await this.machine.call("apply", { ops: [{ op: "tab.wake", tabs: [this.id] }] });
+				woken = true;
+				await new Promise((resolve) => setTimeout(resolve, 250));
+			}
+		}
+	}
+
 	/** Lets go of the machine while nobody looks and the agent does nothing; the next use connects again. */
 	async #rest(): Promise<void> {
 		if (this.#viewers.size > 0 || this.#agents > 0) return;
@@ -96,13 +115,21 @@ export class SharedTab {
 
 	/** Reaches the tab once, so a share of one that is gone fails at once. */
 	async connect(): Promise<void> {
+		await this.#hold();
 		await (await this.#commands()).run(["get", "url"]);
 		await this.#look();
 	}
 
 	/** Asks Ardia to keep the tab loaded and, on macOS, drawing while it isn't in front. */
 	async #hold(): Promise<void> {
-		if (Date.now() - this.#held < HOLD_AGAIN_MS) return;
+		const age = Date.now() - this.#held;
+		if (age < HOLD_AGAIN_MS) return;
+		// The hold ran out while nobody used the tab: it may have gone to sleep, so it is looked up again.
+		if (age > HOLD_SECONDS * 1000 && this.#session) {
+			const old = await this.#session.catch(() => undefined);
+			this.#session = undefined;
+			await old?.close();
+		}
 		this.#held = Date.now();
 		await this.machine
 			.call("tabs.hold", { session: `${this.#name}-live`, tabs: [this.id], seconds: HOLD_SECONDS, live: true })

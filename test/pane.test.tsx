@@ -42,9 +42,22 @@ function open(made: Partial<Calls> = {}) {
 	const calls: Calls = {
 		attach: async () => "/x/live",
 		tabs: async () => [
-			{ id: "t1", title: "Pull requests", url: "https://github.com/pulls", active: true, asleep: false },
-			{ id: "t2", title: "News", url: "https://news.example.com/", active: false, asleep: false },
+			{
+				id: "p1",
+				name: "Home",
+				color: "purple",
+				isDefault: true,
+				tabs: [{ id: "t2", title: "News", url: "https://news.example.com/" }],
+			},
+			{
+				id: "p2",
+				name: "Work",
+				color: "#00ff00",
+				isDefault: false,
+				tabs: [{ id: "t1", title: "Pull requests", url: "https://github.com/pulls" }],
+			},
 		],
+		icons: async () => [{ icon: "data:image/png;base64,AA==", tabs: ["t1"] }],
 		bind: note("bind"),
 		press: note("press"),
 		navigate: note("navigate"),
@@ -59,19 +72,24 @@ async function push(state: PaneState) {
 	Socket.last!.onmessage!({ data: JSON.stringify(state) });
 }
 
-it("lists the open tabs, narrows them, and shares the one picked or a new one", async () => {
+it("lists the open tabs by profile with their icons, narrows them, and shares the one picked or a new one", async () => {
 	const { called } = open();
 	await push({ hosts: [] });
 	const box = await page.screen.findByRole("textbox", { name: "Find a tab or enter an address" });
-	await page.screen.findByText("News");
+	const work = await page.screen.findByRole("region", { name: "Work" });
+	assert.ok(page.screen.getByRole("region", { name: "Home" }).textContent.includes("News"));
+	assert.equal(work.querySelector("img")?.getAttribute("src"), "data:image/png;base64,AA==");
 	await page.user.type(box, "pull");
-	assert.equal(page.screen.queryByText("News"), null);
+	assert.equal(page.screen.queryByRole("region", { name: "Home" }), null);
 	await page.user.click(page.screen.getByText("Pull requests"));
 	await page.user.clear(box);
 	await page.user.type(box, "example.com{Enter}");
+	await page.user.selectOptions(page.screen.getByRole("combobox", { name: "Profile for a new tab" }), "Work");
+	await page.user.type(box, "/b{Enter}");
 	assert.deepEqual(called, [
 		["bind", "", { tab: "t1" }],
-		["bind", "", { url: "https://example.com" }],
+		["bind", "", { url: "https://example.com", profile: "p1" }],
+		["bind", "", { url: "https://example.com/b", profile: "p2" }],
 	]);
 });
 

@@ -96,7 +96,40 @@ it("keeps the share over a restart, and leaves the tab open after unbind", async
 	const { id } = tab;
 	await shares.unbind(session);
 	assert.throws(() => shares.get(session), /No Ardia tab is shared/);
-	assert.ok((await shares.tabs(host)).some((row) => row.id === id));
+	assert.ok((await shares.machine(host).profiles()).flatMap(({ tabs }) => tabs).some((row) => row.id === id));
+});
+
+it("wakes a tab Ardia put to sleep, when picked and when used again", async () => {
+	const machine = shares.machine(host);
+	const id = await machine.open(`${url}?sleepy`);
+	const sleep = async () => {
+		// Only a tab behind another one may sleep.
+		const front = await machine.open(`${url}?front`);
+		await until("asleep", async () => {
+			await machine.call("apply", { ops: [{ op: "tab.sleep", tabs: [id] }] }).catch(() => {});
+			return ((await machine.call("tabs.get", { tab: id })) as { page: string }).page === "asleep";
+		});
+		return front;
+	};
+	const first = await sleep();
+	await shares.bind(session, host, { tab: id });
+	tab = shares.get(session);
+	assert.match(await snapshot(), /button/);
+	// Ardia keeps it awake while it is used; after a restart it may have slept.
+	await shares.close();
+	const second = await sleep();
+	tab = shares.get(session);
+	assert.match(await snapshot(), /button/);
+	await shares.unbind(session);
+	await machine.call("apply", { ops: [{ op: "tab.close", tabs: [id, first, second] }] });
+});
+
+it("reads the icons Ardia has, and passes any address on whole", async () => {
+	const machine = shares.machine(host);
+	const id = await machine.open(`${url}?a=it's%20"$(x)"&b=${"y".repeat(1500)}`);
+	const icons = await machine.icons();
+	assert.ok(icons.every(({ icon }) => /^data:image\/[a-z.+-]+;base64,/.test(icon)));
+	await machine.call("apply", { ops: [{ op: "tab.close", tabs: [id] }] });
 });
 
 it("says a closed tab is closed", async () => {
