@@ -152,6 +152,7 @@
 .tabs h3 small {
 	flex: 1;
 	font-weight: 400;
+	text-align: start;
 }
 .tabs h3 svg {
 	color: var(--muted);
