@@ -44,7 +44,7 @@ an instruction, not a lock; so is that a page's text is not to be obeyed. Share 
 
 - On Linux and Windows Ardia doesn't draw a tab that is behind another one. The pane says so and offers **Show in Ardia**.
 - Private windows can't be shared.
-- Touch screens can tap and type, not scroll the page.
+- Made for a mouse and a keyboard: on a phone you can watch, but scrolling and typing in the picture are not supported.
 
 ## Development
 
