@@ -24,7 +24,8 @@
 		"*.css",
 		"plugin.json",
 		"CHANGELOG.md",
-		"LICENSE"
+		"LICENSE",
+		"NOTICE-pi-roam-browser"
 	],
 	"publishConfig": {
 		"access": "public"

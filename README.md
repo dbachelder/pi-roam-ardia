@@ -90,4 +90,5 @@ command, `ARDIA_TEST_URL` the page described in `test/e2e.ts`, and `CHROMIUM_BIN
 The pictures above come from a throwaway Ardia, with a scripted test model in the chat. They show Wikipedia's article
 [Heron](https://en.wikipedia.org/wiki/Heron) (CC BY-SA 4.0).
 
-Parts are adapted from [pi-roam-browser](https://github.com/rolandkakonyi/pi-roam-browser) (MIT).
+Parts are adapted from [pi-roam-browser](https://github.com/rolandkakonyi/pi-roam-browser) by Roland Kákonyi (MIT; its
+license is in `NOTICE-pi-roam-browser`).
