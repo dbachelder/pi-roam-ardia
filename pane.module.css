@@ -1,0 +1,180 @@
+.pane {
+	--line: var(--semantic-color-border-secondary);
+	--muted: var(--semantic-color-text-secondary);
+	--fill: var(--semantic-color-background-fill-secondary);
+	contain: size;
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+	width: 100%;
+	height: 100%;
+	color: var(--semantic-color-text-primary);
+	font-size: var(--semantic-typography-ui-secondary-font-size);
+}
+.pane :is(button, input, select) {
+	box-sizing: border-box;
+	min-height: 28px;
+	padding: 4px 8px;
+	border: none;
+	border-radius: 7px;
+	color: inherit;
+	font: inherit;
+}
+.pane :is(button, input, select, .screen):focus-visible {
+	outline: 2px solid var(--semantic-color-focus-halo);
+	outline-offset: -2px;
+}
+.pane :is(input, select) {
+	background: var(--fill);
+	border: 1px solid var(--line);
+}
+.pane input {
+	flex: 1;
+	min-width: 0;
+}
+.pane button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	background: transparent;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.pane button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+.pane button:enabled:hover {
+	background: var(--semantic-color-background-fill-ghost-hover);
+}
+.pane button.primary,
+.pane button.primary:enabled:hover {
+	background: var(--semantic-color-background-fill-primary);
+	color: var(--semantic-color-text-on-primary-fill);
+}
+.row,
+.grow,
+.status,
+.problem {
+	display: flex;
+	align-items: center;
+	flex: none;
+	gap: 4px;
+	padding: 6px;
+}
+.grow {
+	flex: 1;
+	min-width: 0;
+	padding: 0;
+}
+.picker {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-height: 0;
+}
+.tabs {
+	flex: 1;
+	min-height: 0;
+	margin: 0;
+	padding: 0 6px;
+	overflow: auto;
+	list-style: none;
+}
+.pane .tabs button {
+	flex-direction: column;
+	align-items: stretch;
+	width: 100%;
+	padding: 6px 8px;
+	text-align: start;
+}
+.tabs :is(span, small) {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.tabs small,
+.note {
+	color: var(--muted);
+}
+.note {
+	flex: none;
+	margin: 0;
+	padding: 10px 14px;
+	border-top: 1px solid var(--line);
+}
+.empty,
+.cover {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 10px;
+	padding: 16px;
+	color: var(--muted);
+	text-align: center;
+	overflow-wrap: anywhere;
+}
+.empty p,
+.cover p {
+	margin: 0;
+}
+.stage {
+	position: relative;
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	background: var(--fill);
+	border-block: 1px solid var(--line);
+}
+.cover {
+	position: absolute;
+	inset: 0;
+	background: color-mix(in srgb, var(--semantic-color-background-fill-primary-inverse, Canvas) 85%, transparent);
+}
+.screen {
+	display: flex;
+	flex: 1;
+	align-items: flex-start;
+	justify-content: center;
+	min-width: 0;
+	min-height: 0;
+	user-select: none;
+}
+.screen canvas {
+	display: block;
+	max-width: 100%;
+	max-height: 100%;
+}
+.status span {
+	flex: 1;
+	min-width: 0;
+	padding-inline-start: 6px;
+	color: var(--muted);
+}
+.status span::before {
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	margin-inline-end: 7px;
+	border-radius: 50%;
+	background: currentColor;
+	content: "";
+}
+.status[data-control="pi"] span::before {
+	background: var(--semantic-color-background-fill-primary-information);
+}
+.status[data-control="you"] span::before {
+	background: var(--semantic-color-text-positive);
+}
+.problem {
+	color: var(--semantic-color-text-negative);
+	overflow-wrap: anywhere;
+}
+.problem span {
+	flex: 1;
+	padding-inline-start: 6px;
+}
