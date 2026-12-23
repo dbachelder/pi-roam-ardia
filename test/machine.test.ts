@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { checkValue } from "@earendil-works/pi-roam/v1";
-import { Host, PaneInput } from "../contract.ts";
+import { PaneInput, Place } from "../contract.ts";
+import { here, throughRoam } from "../link.ts";
 import { Machine } from "../machine.ts";
 import { argvOf } from "../shared-tab.ts";
+import { roamHost } from "./roam-host.ts";
 
 it("never lets a host name be an option of ssh, or an agent's text one of ardia", () => {
-	for (const host of ["", "m5", "dan@mac.example-net.ts.net"]) assert.equal(checkValue(Host, host), undefined, host);
-	for (const host of ["-oProxyCommand=x", "a b", "a;b", "$(x)"])
-		assert.notEqual(checkValue(Host, host), undefined, host);
+	for (const host of ["ssh:m5", "ssh:dan@mac.example-net.ts.net", "fd1dfd0a-6d9a"])
+		assert.equal(checkValue(Place, host), undefined, host);
+	for (const host of ["", "ssh:", "ssh:-oProxyCommand=x", "ssh:a b", "ssh:a;b", "ssh:$(x)"])
+		assert.notEqual(checkValue(Place, host), undefined, host);
 	assert.deepEqual(argvOf("fill", { target: "@e1", text: "--force" }), ["fill", "@e1", "--", "--force"]);
 	assert.notEqual(checkValue(PaneInput, { type: "chord", key: "--help" }), undefined);
 });
@@ -34,13 +39,48 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 `,
 	);
 	chmodSync(cli, 0o755);
-	const session = new Machine("", cli).session("test");
-	const stop = new AbortController();
-	const slow = session.run(["slow"], stop.signal);
-	assert.deepEqual(await session.run(["get", "url"]), { argv: ["get", "url"] });
-	stop.abort(new Error("paused"));
-	await assert.rejects(slow, /paused/);
-	assert.deepEqual(await session.run(["read"]), { argv: ["read"] });
-	await assert.rejects(session.run(["die"]), /Ardia isn't running/);
-	assert.equal(session.ended, true);
+	const roam = roamHost();
+	t.after(roam.close);
+	for (const link of [here, throughRoam(roam.host)]) {
+		const machine = new Machine("test", link, cli);
+		const session = await machine.session("test");
+		const stop = new AbortController();
+		const slow = session.run(["slow"], stop.signal);
+		assert.deepEqual(await session.run(["get", "url"]), { argv: ["get", "url"] });
+		stop.abort(new Error("paused"));
+		await assert.rejects(slow, /paused/);
+		// Longer than a terminal's line, and with its control characters: it must pass as it is.
+		const text = `\u0003\u0004\u001a\r\n\u007f${"é".repeat(100_000)}`;
+		assert.deepEqual(await session.run(["fill", text]), { argv: ["fill", text] });
+		await assert.rejects(session.run(["die"]), /Ardia isn't running/);
+		assert.equal(session.ended, true);
+		assert.equal(
+			await machine.shell('printf "%s|" "$@"; cat', ["a b", "$(x)'"], 5000, "in\0put"),
+			"a b|$(x)'|in\0put",
+		);
+		await assert.rejects(machine.shell("echo no >&2; exit 3"), /^Error: no$/);
+		await assert.rejects(machine.shell("sleep 5", [], 100), /in time/);
+	}
+});
+
+it("carries a port of one of Pi Roam's machines, both ways and byte for byte", async (t) => {
+	const roam = roamHost();
+	t.after(roam.close);
+	const echo = createServer((socket) => socket.pipe(socket)).listen(0, "127.0.0.1");
+	await once(echo, "listening");
+	t.after(() => echo.close());
+	const { port } = echo.address() as { port: number };
+	// The same number on the other loopback address stands in for the other machine's.
+	const end = await throughRoam(roam.host).forward(port, "127.0.0.2");
+	t.after(end);
+	const socket = connect(port, "127.0.0.2");
+	const sent = Buffer.from(Array.from({ length: 300_000 }, (_, index) => (index * 7) % 256));
+	const got: Buffer[] = [];
+	socket.on("data", (bytes) => got.push(bytes));
+	for (let at = 0; at < sent.length; at += 5000) socket.write(sent.subarray(at, at + 5000));
+	while (Buffer.concat(got).length < sent.length) await once(socket, "data");
+	assert.ok(Buffer.concat(got).equals(sent));
+	const closed = once(socket, "close");
+	end();
+	await closed;
 });

@@ -6,12 +6,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, it } from "node:test";
 import type { SessionId } from "@earendil-works/pi-roam/v1";
+import type { Place } from "../contract.ts";
+import { here, throughRoam } from "../link.ts";
+import { Machine } from "../machine.ts";
 import type { SharedTab } from "../shared-tab.ts";
 import { Shares } from "../shares.ts";
+import { roamHost } from "./roam-host.ts";
 
 const url = process.env.ARDIA_TEST_URL ?? "http://127.0.0.1:8931/";
-/** Where that Ardia runs, as for ssh; this machine without it. */
-const host = process.env.ARDIA_TEST_HOST ?? "";
+/** Where that Ardia runs: `ssh:` and a host, or this machine. */
+const host = process.env.ARDIA_TEST_AT ?? "this-device";
+const cli = process.env.PI_ROAM_ARDIA_CLI;
+/** With ARDIA_TEST_ROAM set, programs run as on another of Pi Roam's machines, through its daemon. */
+const roam = process.env.ARDIA_TEST_ROAM ? roamHost() : undefined;
+class TestShares extends Shares {
+	constructor() {
+		super(folder, async () => "here", cli);
+	}
+	override machine(session: SessionId, at: Place): Machine {
+		if (!roam) return super.machine(session, at);
+		// Its ports are this machine's already; machine.test.ts carries one.
+		return new Machine(at, { ...throughRoam(roam.host), forward: here.forward }, cli);
+	}
+}
 const session = "e2e" as SessionId;
 let folder: string;
 let shares: Shares;
@@ -33,7 +50,7 @@ const refOf = (text: string, role: string) => `@${new RegExp(`${role}.*?ref=(e\\
 
 before(async () => {
 	folder = mkdtempSync(join(tmpdir(), "ardia-e2e-"));
-	shares = new Shares(folder, process.env.PI_ROAM_ARDIA_CLI);
+	shares = new TestShares();
 	await shares.bind(session, host, { url });
 	tab = shares.get(session);
 	unwatch = tab.watch({ state: () => {}, frame: () => frames++ });
@@ -42,6 +59,7 @@ before(async () => {
 after(async () => {
 	unwatch();
 	await shares.close();
+	roam?.close();
 	rmSync(folder, { recursive: true, force: true });
 });
 
@@ -90,17 +108,17 @@ it("says when the tab is behind another one, and shows it again", async () => {
 it("keeps the share over a restart, and leaves the tab open after unbind", async () => {
 	unwatch();
 	await shares.close();
-	shares = new Shares(folder, process.env.PI_ROAM_ARDIA_CLI);
+	shares = new TestShares();
 	tab = shares.get(session);
 	assert.match(await snapshot(), /button/);
 	const { id } = tab;
 	await shares.unbind(session);
 	assert.throws(() => shares.get(session), /No Ardia tab is shared/);
-	assert.ok((await shares.machine(host).profiles()).flatMap(({ tabs }) => tabs).some((row) => row.id === id));
+	assert.ok((await shares.machine(session, host).profiles()).flatMap(({ tabs }) => tabs).some((row) => row.id === id));
 });
 
 it("wakes a tab Ardia put to sleep, when picked and when used again", async () => {
-	const machine = shares.machine(host);
+	const machine = shares.machine(session, host);
 	const id = await machine.open(`${url}?sleepy`);
 	const sleep = async () => {
 		// Only a tab behind another one may sleep.
@@ -125,11 +143,41 @@ it("wakes a tab Ardia put to sleep, when picked and when used again", async () =
 });
 
 it("reads the icons Ardia has, and passes any address on whole", async () => {
-	const machine = shares.machine(host);
+	const machine = shares.machine(session, host);
 	const id = await machine.open(`${url}?a=it's%20"$(x)"&b=${"y".repeat(1500)}`);
 	const icons = await machine.icons();
 	assert.ok(icons.every(({ icon }) => /^data:image\/[a-z.+-]+;base64,/.test(icon)));
 	await machine.call("apply", { ops: [{ op: "tab.close", tabs: [id] }] });
+});
+
+it("switches tabs: the old one stays open, control stays the person's, and a failed switch changes nothing", async () => {
+	const machine = shares.machine(session, host);
+	const [one, two] = [await machine.open(`${url}?one`), await machine.open(`${url}?two`)];
+	await shares.bind(session, host, { tab: one });
+	shares.get(session).take();
+	await shares.bind(session, host, { tab: two });
+	tab = shares.get(session);
+	assert.deepEqual([tab.id, tab.tab.control], [two, "you"]);
+	tab.handBack();
+	assert.equal(((await tab.agent("status", {})) as { url: string }).url, `${url}?two`);
+	await assert.rejects(shares.bind(session, host, { tab: "tab-gone" }));
+	assert.equal(shares.get(session), tab);
+	assert.match(await snapshot(), /button/);
+	const open = (await machine.profiles()).flatMap(({ tabs }) => tabs.map(({ id }) => id));
+	assert.ok(open.includes(one));
+	await shares.unbind(session);
+	await machine.call("apply", { ops: [{ op: "tab.close", tabs: [one, two] }] });
+});
+
+it("shares more tabs at once than Ardia lets sessions hold", async () => {
+	const machine = shares.machine(session, host);
+	const sessions = ["a", "b", "c", "d"].map((name) => `many-${name}` as SessionId);
+	for (const each of sessions) await shares.bind(each, host, { url: `${url}?${each}` });
+	for (const each of sessions)
+		assert.match(((await shares.get(each).agent("status", {})) as { url: string }).url, new RegExp(each));
+	const tabs = sessions.map((each) => shares.get(each).id);
+	for (const each of sessions) await shares.unbind(each);
+	await machine.call("apply", { ops: [{ op: "tab.close", tabs }] });
 });
 
 it("says a closed tab is closed", async () => {

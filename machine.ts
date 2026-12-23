@@ -1,25 +1,16 @@
-// Ardia on one machine, through its own `ardia` command: run here, or over ssh. Ardia admits that command as the person
+// Ardia on one machine, through its own `ardia` command: run through `Link`. Ardia admits that command as the person
 // at the machine (macOS checks its signature), so nothing has to be turned on or approved there, and no DevTools port
 // or relay is opened.
 
-import { type ChildProcess, type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { connect, createServer } from "node:net";
-import type { ProfileTabs, TabIcon } from "./contract.ts";
+import { createServer } from "node:net";
+import type { Place, ProfileTabs, TabIcon } from "./contract.ts";
+import { ArdiaError, type Link, type Program } from "./link.ts";
 
 const TIMEOUT_MS = 20_000;
 /** The largest page icon passed on, in base64 characters. */
 const ICON_LIMIT = 64 * 1024;
-const OUTPUT_LIMIT = 32 * 1024 * 1024;
 /** Non-interactive shells often lack the folder the command installs into. */
 const PATH_LINE = `PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"`;
-
-export class ArdiaError extends Error {
-	readonly code: string;
-	constructor(message: string, code = "failed") {
-		super(message);
-		this.code = code;
-	}
-}
 
 /** The `ardia` command's JSON answer (`{success, data, error, code}`), its data or a thrown `ArdiaError`. */
 function answerOf(text: string): unknown {
@@ -33,60 +24,32 @@ function answerOf(text: string): unknown {
 	return answer.data;
 }
 
-function quote(word: string): string {
-	return `'${word.replaceAll("'", `'\\''`)}'`;
-}
-
 export class Machine {
-	readonly host: string;
+	/** Which one, as the pane names it. */
+	readonly at: Place;
+	readonly #link: Link;
 	readonly #cli: string;
 
-	/** `host` "" is this machine; `cli` is the command's name or path there. */
-	constructor(host: string, cli = "ardia") {
-		this.host = host;
+	/** `cli` is the command's name or path there. */
+	constructor(at: Place, link: Link, cli = "ardia") {
+		this.at = at;
+		this.#link = link;
 		this.#cli = cli;
-	}
-
-	get name(): string {
-		return this.host === "" ? "this machine" : this.host;
-	}
-
-	/** Program and arguments that run shell `script` on the machine, `words` as its `$@`. */
-	#command(script: string, words: readonly string[]): [string, string[]] {
-		if (this.host === "") return ["sh", ["-c", script, "sh", ...words]];
-		return ["ssh", [...SSH_OPTIONS, "--", this.host, ["sh", "-c", script, "sh", ...words].map(quote).join(" ")]];
 	}
 
 	/** Runs `script` on `input` to its end; its stdout. The words may hold page data or a token: no error repeats them. */
 	async shell(script: string, words: readonly string[] = [], timeout = TIMEOUT_MS, input = ""): Promise<string> {
-		const [program, args] = this.#command(script, words);
-		const child = spawn(program, args, { stdio: ["pipe", "pipe", "pipe"] });
-		// A command that ends without reading its input is told by its exit code.
-		child.stdin.on("error", () => {}).end(input);
-		const timer = setTimeout(() => child.kill(), timeout);
-		let out = "";
-		let err = "";
-		child.stdout.setEncoding("utf8").on("data", (text: string) => {
-			out += text;
-			if (out.length > OUTPUT_LIMIT) child.kill();
-		});
-		child.stderr.setEncoding("utf8").on("data", (text: string) => {
-			if (err.length < 2000) err += text;
-		});
-		const code = await new Promise<number | null>((resolve, reject) => {
-			child.once("error", () => reject(new ArdiaError(`${program} could not be started.`)));
-			child.once("close", resolve);
-		}).finally(() => clearTimeout(timer));
+		const { code, out, err } = await this.#link.run(["sh", "-c", script, "sh", ...words], input, timeout);
 		if (code !== 0) throw this.#failure(code, `${err}\n${out}`);
 		return out;
 	}
 
 	#failure(code: number | null, text: string): ArdiaError {
-		if (code === null) return new ArdiaError(`Ardia on ${this.name} did not answer in time.`, "timeout");
-		if (code === 127) return new ArdiaError(`The ardia command is not installed on ${this.name}.`, "no_command");
-		if (code === 255 && this.host !== "")
-			return new ArdiaError(`ssh could not reach ${this.host}: ${lastLine(text)}`, "ssh");
-		return new ArdiaError(lastLine(text).replace(/^ardia call: /, "") || `Ardia on ${this.name} failed.`);
+		if (code === null) return new ArdiaError("Ardia did not answer in time.", "timeout");
+		if (code === 127) return new ArdiaError("The ardia command is not installed on that machine.", "no_command");
+		if (code === 255 && this.at.startsWith("ssh:"))
+			return new ArdiaError(`ssh could not reach ${this.at.slice(4)}: ${lastLine(text)}`, "ssh");
+		return new ArdiaError(lastLine(text).replace(/^ardia call: /, "") || "Ardia failed on that machine.");
 	}
 
 	/** One method of Ardia's control socket. */
@@ -161,42 +124,21 @@ cd "$d" && for n in *; do [ -s "$n" ] && { printf '%s ' "$n"; tr -d '\\n' < "$n"
 	}
 
 	/** A warm command session named `name`. */
-	session(name: string): CommandSession {
-		const words = [this.#cli, "browse", "--session", name, "stdio"];
+	async session(name: string): Promise<CommandSession> {
 		// The largest side of a frame; a frame is never larger than the page itself.
 		const limits = "AGENT_BROWSER_STREAM_MAX_WIDTH=1920 AGENT_BROWSER_STREAM_MAX_HEIGHT=1920";
-		const [program, args] = this.#command(`${PATH_LINE} AGENT_BROWSER_STREAM_QUALITY=70 ${limits} exec "$@"`, words);
-		return new CommandSession(spawn(program, args, { stdio: ["pipe", "pipe", "pipe"] }), (code, text) =>
-			this.#failure(code, text),
-		);
+		const script = `${PATH_LINE} AGENT_BROWSER_STREAM_QUALITY=70 ${limits} exec "$@"`;
+		const words = ["sh", "-c", script, "sh", this.#cli, "browse", "--session", name, "stdio"];
+		const session = new CommandSession((code, text) => this.#failure(code, text));
+		await session.start(this.#link, words);
+		return session;
 	}
 
-	/**
-	 * Makes the machine's loopback `port` this machine's too; what ends it. The port keeps its number: the live view
-	 * checks the Host header against it.
-	 */
-	async forward(port: number): Promise<() => void> {
-		if (this.host === "") return () => {};
-		const forward = `127.0.0.1:${port}:127.0.0.1:${port}`;
-		const child = spawn("ssh", [...SSH_OPTIONS, "-N", "-L", forward, "--", this.host], { stdio: "ignore" });
-		await listening(port, child);
-		return () => void child.kill();
+	/** See `Link.forward`. The port keeps its number: the live view checks the Host header against it. */
+	forward(port: number): Promise<() => void> {
+		return this.#link.forward(port);
 	}
 }
-
-const SSH_OPTIONS = [
-	"-T",
-	"-o",
-	"BatchMode=yes",
-	"-o",
-	"ConnectTimeout=10",
-	"-o",
-	"ServerAliveInterval=10",
-	"-o",
-	"ServerAliveCountMax=2",
-	"-o",
-	"ExitOnForwardFailure=yes",
-];
 
 function lastLine(text: string): string {
 	return text.trim().split("\n").at(-1)?.trim().slice(0, 300) ?? "";
@@ -211,55 +153,38 @@ export async function freePort(): Promise<number> {
 	return port;
 }
 
-/** Waits until something listens on `port`, or ssh gives up. */
-async function listening(port: number, child: ChildProcess): Promise<void> {
-	const failed = new Promise<never>((_, reject) => {
-		child.once("error", reject);
-		child.once("exit", () => reject(new ArdiaError("ssh could not carry the live view.", "ssh")));
-	});
-	failed.catch(() => {});
-	const open = async () => {
-		for (let tries = 0; tries < 100; tries++) {
-			const up = await new Promise<boolean>((resolve) => {
-				const socket = connect(port, "127.0.0.1", () => {
-					socket.destroy();
-					resolve(true);
-				});
-				socket.once("error", () => resolve(false));
-			});
-			if (up) return;
-			await new Promise((resolve) => setTimeout(resolve, 100));
-		}
-		child.kill();
-		throw new ArdiaError("ssh did not carry the live view in time.", "ssh");
-	};
-	await Promise.race([open(), failed]);
-}
-
 type Waiting = { readonly resolve: (data: unknown) => void; readonly reject: (error: Error) => void };
 type Line = { id?: number; ok?: boolean; out?: string; error?: string; code?: string };
 
 /** `ardia browse stdio`: commands of one Ardia session over one process, answered by id. */
 export class CommandSession {
-	readonly #child: ChildProcessWithoutNullStreams;
+	readonly #failure: (code: number | null, text: string) => Error;
 	readonly #waiting = new Map<number, Waiting>();
+	readonly #decoder = new TextDecoder();
+	#program: Program | undefined;
 	#next = 0;
 	#rest = "";
+	/** What it said that is no answer: why it ended. */
+	#said = "";
 	#ended: Error | undefined;
 
-	constructor(child: ChildProcessWithoutNullStreams, failure: (code: number | null, text: string) => Error) {
-		this.#child = child;
-		let err = "";
-		child.stderr.setEncoding("utf8").on("data", (text: string) => {
-			err = (err + text).slice(-2000);
+	constructor(failure: (code: number | null, text: string) => Error) {
+		this.#failure = failure;
+	}
+
+	async start(link: Link, words: readonly string[]): Promise<void> {
+		this.#program = await link.start(words, {
+			out: (bytes) => this.#read(this.#decoder.decode(bytes, { stream: true })),
+			err: (bytes) => this.#say(new TextDecoder().decode(bytes)),
+			end: (code) => {
+				this.#say(this.#rest);
+				this.#end(code === 0 ? new ArdiaError("Ardia ended the session.") : this.#failure(code, this.#said));
+			},
 		});
-		child.stdout.setEncoding("utf8").on("data", (text: string) => this.#read(text));
-		// A write after the process ended: its close says why.
-		child.stdin.on("error", () => {});
-		child.once("error", (error) => this.#end(error));
-		child.once("close", (code) =>
-			this.#end(code === 0 ? new ArdiaError("Ardia ended the session.") : failure(code, err)),
-		);
+	}
+
+	#say(text: string): void {
+		this.#said = (this.#said + text).slice(-2000);
 	}
 
 	get ended(): boolean {
@@ -296,12 +221,11 @@ export class CommandSession {
 	}
 
 	kill(): void {
-		this.#child.stdin.end();
-		this.#child.kill();
+		this.#program?.kill();
 	}
 
 	#write(message: unknown): void {
-		this.#child.stdin.write(`${JSON.stringify(message)}\n`);
+		this.#program?.write(`${JSON.stringify(message)}\n`);
 	}
 
 	#read(text: string): void {
@@ -312,6 +236,7 @@ export class CommandSession {
 			try {
 				answer = JSON.parse(line);
 			} catch {
+				this.#say(`${line}\n`);
 				continue;
 			}
 			const waiting = answer.id === undefined ? undefined : this.#waiting.get(answer.id);

@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { fireEvent } from "@testing-library/dom";
 import type { PaneInput, PaneState } from "../contract.ts";
-import { ArdiaPane, addressOf, type Calls } from "../pane.tsx";
+import { ArdiaPane, addressOf, type Calls, type MachineChoice } from "../pane.tsx";
 import { Screen } from "../screen.tsx";
 
 let page: PageStandIns;
@@ -31,7 +31,13 @@ afterEach(async () => {
 	assert.deepEqual(page.errors, []);
 });
 
-function open(made: Partial<Calls> = {}) {
+const MACHINES: readonly MachineChoice[] = [
+	{ at: "box", name: "Linux box", offline: false },
+	{ at: "old", name: "Old Mac", offline: true },
+	{ at: "mac", name: "My Mac", offline: false },
+];
+
+function open(made: Partial<Calls> = {}, machines = MACHINES.slice(2)) {
 	Socket.last = undefined;
 	globalThis.WebSocket = Socket as unknown as typeof WebSocket;
 	const called: unknown[][] = [];
@@ -63,7 +69,7 @@ function open(made: Partial<Calls> = {}) {
 		navigate: note("navigate"),
 		...made,
 	};
-	page.render(<ArdiaPane calls={calls} />);
+	page.render(<ArdiaPane calls={calls} machines={machines} />);
 	return { called };
 }
 async function push(state: PaneState) {
@@ -87,16 +93,95 @@ it("lists the open tabs by profile with their icons, narrows them, and shares th
 	await page.user.selectOptions(page.screen.getByRole("combobox", { name: "Profile for a new tab" }), "Work");
 	await page.user.type(box, "/b{Enter}");
 	assert.deepEqual(called, [
-		["bind", "", { tab: "t1" }],
-		["bind", "", { url: "https://example.com", profile: "p1" }],
-		["bind", "", { url: "https://example.com/b", profile: "p2" }],
+		["bind", "mac", { tab: "t1" }],
+		["bind", "mac", { url: "https://example.com", profile: "p1" }],
+		["bind", "mac", { url: "https://example.com/b", profile: "p2" }],
+	]);
+});
+
+it("opens on the first machine whose Ardia answers, and says why when a picked one doesn't", async () => {
+	const asked: string[] = [];
+	const tabs = async (at: string) => {
+		asked.push(at);
+		if (at === "mac") return [];
+		throw new Error(`no Ardia on ${at}`);
+	};
+	open({ tabs }, MACHINES as MachineChoice[]);
+	await push({ hosts: ["ssh:elsewhere"] });
+	await page.screen.findByText("No web pages are open there.");
+	// React mounts twice in a test.
+	assert.deepEqual([...new Set(asked)], ["box", "mac"]);
+	const machine = page.screen.getByRole<HTMLSelectElement>("combobox", { name: "Machine" });
+	assert.equal(machine.value, "mac");
+	assert.deepEqual(
+		[...machine.options].map(({ text, disabled }) => [text, disabled]),
+		[
+			["Linux box", false],
+			["Old Mac (offline)", true],
+			["My Mac", false],
+			["elsewhere (SSH)", false],
+			["Another host over SSH…", false],
+		],
+	);
+	await page.user.selectOptions(machine, "box");
+	await page.screen.findByText("no Ardia on box");
+	assert.equal(asked.at(-1), "box");
+	await page.user.selectOptions(machine, "Another host over SSH…");
+	await page.user.type(page.screen.getByRole("textbox", { name: "SSH host" }), "my-mac{Enter}");
+	await page.screen.findByText("no Ardia on ssh:my-mac");
+});
+
+it("folds a profile, and shows its matches while searching", async () => {
+	open();
+	await push({ hosts: [] });
+	const work = await page.screen.findByRole("button", { name: /^Work/ });
+	await page.user.click(work);
+	assert.equal(page.screen.queryByText("Pull requests"), null);
+	assert.ok(page.screen.getByText("News"));
+	const box = page.screen.getByRole("textbox", { name: "Find a tab or enter an address" });
+	await page.user.type(box, "pull");
+	assert.ok(page.screen.getByText("Pull requests"));
+	await page.user.clear(box);
+	assert.equal(page.screen.queryByText("Pull requests"), null);
+	await page.user.click(page.screen.getByRole("button", { name: /^Work/ }));
+	assert.ok(page.screen.getByText("Pull requests"));
+});
+
+it("switches the shared tab from a list over it, or goes back to it", async () => {
+	const { called } = open();
+	const tab = {
+		id: "t2",
+		at: "mac",
+		title: "News",
+		url: "https://news.example.com/",
+		control: "shared",
+		agentBusy: false,
+		view: "live",
+	} as const;
+	await push({ hosts: [], tab });
+	await page.user.click(await page.screen.findByRole("button", { name: "News" }));
+	await page.screen.findByText("Pull requests");
+	await page.user.keyboard("{Escape}");
+	assert.equal(page.screen.queryByText("Pull requests"), null);
+	await page.user.click(page.screen.getByRole("button", { name: "New tab" }));
+	// The address box has the focus.
+	await page.screen.findByText("Pull requests");
+	await page.user.keyboard("example.com{Enter}");
+	await page.screen.findByRole("button", { name: "Take control" });
+	assert.equal(page.screen.queryByText("Pull requests"), null);
+	await page.user.click(page.screen.getByRole("button", { name: "News" }));
+	await page.user.click(await page.screen.findByText("Pull requests"));
+	assert.deepEqual(called, [
+		["bind", "mac", { url: "https://example.com", profile: "p1" }],
+		["bind", "mac", { tab: "t1" }],
 	]);
 });
 
 it("shows who has control, takes and hands it back, and says why nothing shows", async () => {
 	const { called } = open();
 	const tab = {
-		host: "",
+		id: "t1",
+		at: "mac",
 		title: "A",
 		url: "https://a.test/",
 		control: "shared",

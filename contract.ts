@@ -17,8 +17,9 @@ import {
 import { toolSwitches } from "@earendil-works/pi-roam/v1/harness";
 import { ardiaPlugin } from "./plugin.ts";
 
-/** The machine Ardia runs on: "" is Pi's own, else a destination of its `ssh` (an alias, or user@host). */
-export const Host = str({ max: 255, pattern: "^([A-Za-z0-9_][A-Za-z0-9_.@-]*)?$" });
+/** Where Ardia runs: one of Pi Roam's machines by its id, or `ssh:` and what Pi's own `ssh` calls it. */
+export const Place = str({ max: 255, pattern: "^(ssh:)?[A-Za-z0-9_][A-Za-z0-9_.@-]*$" });
+export type Place = Static<typeof Place>;
 
 /** Never a flag: a value starting with a dash could turn into an option of the `ardia` command. */
 const target = str({ min: 1, max: 4096, pattern: "^[^-]" });
@@ -69,14 +70,14 @@ export const Ardia = ardiaPlugin.remote("ardia", {
 	admission: obj({}),
 	state: {},
 	methods: {
-		/** The owner's: Ardia's profiles on `host`, with their open tabs. */
-		tabs: method(obj({ host: Host }), obj({ profiles: arr(ProfileTabs) })),
+		/** The owner's: Ardia's profiles at `at`, with their open tabs. */
+		tabs: method(obj({ at: Place }), obj({ profiles: arr(ProfileTabs) })),
 		/** The owner's: those tabs' icons, as far as Ardia has them; apart, as reading them takes longer. */
-		icons: method(obj({ host: Host }), obj({ icons: arr(TabIcon) })),
+		icons: method(obj({ at: Place }), obj({ icons: arr(TabIcon) })),
 		/** The owner's: shares an open tab, or a new one at `url` in `profile`, with this session. */
 		bind: method(
 			obj({
-				host: Host,
+				at: Place,
 				open: union([
 					obj({ tab: str({ min: 1, max: 128 }) }),
 					obj({ url, profile: opt(str({ min: 1, max: 128 })) }),
@@ -88,7 +89,7 @@ export const Ardia = ardiaPlugin.remote("ardia", {
 		press: method(
 			obj({
 				button: oneOf("unbind", "take", "handBack", "back", "forward", "reload", "show", "forgetHost"),
-				host: opt(Host),
+				at: opt(Place),
 			}),
 			Done,
 		),
@@ -102,9 +103,11 @@ export const Ardia = ardiaPlugin.remote("ardia", {
 
 /** What the pane shows, pushed over the socket at each change. */
 export type PaneState = {
-	readonly hosts: readonly string[];
+	/** The places over ssh a tab was shared from. */
+	readonly hosts: readonly Place[];
 	readonly tab?: {
-		readonly host: string;
+		readonly id: string;
+		readonly at: Place;
 		readonly title: string;
 		readonly url: string;
 		readonly control: "shared" | "you";

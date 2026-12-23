@@ -110,6 +110,18 @@ it("shares a tab from the pane, shows it live, and the agent and the person take
 	await press("Hand back to Pi");
 	await says("Shared with Pi");
 	assert.match((await run(`return await ${tools}snapshot({});`)).text, /clicked true/);
+	// Another tab from the list over this one, and the picture follows.
+	await browser.click("button[title='Switch to another tab']");
+	await browser.wait(`document.querySelector("[aria-label^='Find a tab']") !== null`);
+	await browser.wait(`document.querySelector("section li button") !== null`);
+	await browser.screenshot(`${shots}/switch.png`);
+	await browser.type("[aria-label^='Find a tab']", `${url}?second-e2e`);
+	await browser.click("form button[type=submit]:not([inert] *)");
+	await browser.wait(`document.querySelector("[aria-label^='Find a tab']") === null`);
+	await browser.wait(`document.querySelector("[aria-label='Address']").value.endsWith("?second-e2e")`);
+	await browser.wait(`document.querySelector("[aria-label='Live Ardia tab'] canvas").width > 0`);
+	await browser.wait(`!document.body.innerText.includes("Connecting to the tab")`);
+	await browser.screenshot(`${shots}/second.png`);
 	await press("Unbind");
 	await browser.wait(`document.querySelector("[aria-label^='Find a tab']") !== null`);
 	assert.deepEqual(harness.errors, []);

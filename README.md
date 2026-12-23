@@ -14,16 +14,23 @@ Built and tested against Pi Roam 1.11.0; it needs that version or a newer 1.x.
 On the machine Ardia runs on:
 
 - Ardia, running, with its `ardia` command installed and "Let the ardia command control Ardia" on in its settings.
-- When that isn't the machine Pi runs on: SSH from Pi's machine to it with a key, without a password prompt. Enter the
-  host as you would for `ssh`: an alias from `~/.ssh/config`, or `user@host`.
+- When that isn't the machine Pi runs on: the machine connected in Pi Roam. Nothing else to set up.
 
-Nothing else is opened or installed: no DevTools port, no relay. Every command and the picture go through `ssh`.
+The list opens on the machine you last used, then the session's own, then your others, whichever first has an Ardia that
+answers. **Another host over SSH…** is for one that isn't connected in Pi Roam: enter it as you would for `ssh` (an
+alias, or `user@host`). Pi's machine needs a key for it, without a password prompt.
+
+Nothing is opened or installed on the machine: no DevTools port, no relay. Every command and the picture go through Pi
+Roam's connection to it, or through `ssh`.
 
 ## Use
 
 **+** beside the chat, then **Ardia tab**. Pick an open tab, listed by profile with the last used first, or enter an
 address for a new one. A sleeping tab wakes when you pick it, and Ardia keeps it awake while you or the agent use it.
 
+- The tab's name at the top opens the list again, to switch to another tab; **+** beside it is for a new one. The tab
+  shared before stays open.
+- Profiles in the list fold.
 - The picture is live. Click, scroll, type and paste in it.
 - Doing so takes control: the agent's running command is cancelled and it waits until you press **Hand back to Pi**.
   Moving the mouse over the picture doesn't. Neither does using the tab in Ardia itself: press **Take control** first.
@@ -44,6 +51,8 @@ an instruction, not a lock; so is that a page's text is not to be obeyed. Share 
 ## Limits
 
 - On Linux and Windows Ardia doesn't draw a tab that is behind another one. The pane says so and offers **Show in Ardia**.
+- Ardia takes 16 connections at once, about three for each tab in use: five or so tabs can be shared and in view at the
+  same time.
 - Private windows can't be shared.
 - Made for a mouse and a keyboard: on a phone you can watch, but scrolling and typing in the picture are not supported.
 

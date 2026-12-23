@@ -1,21 +1,34 @@
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, PublicIcon, RefreshIcon } from "@earendil-works/pi-roam/v1/web";
-import { useCallback, useEffect, useState } from "react";
-import type { PaneState, ProfileTabs, TabIcon } from "./contract.ts";
+import { bool, nullable, str } from "@earendil-works/pi-roam/v1";
+import {
+	AddIcon,
+	ChevronLeftIcon,
+	ChevronRightIcon,
+	CloseIcon,
+	PublicIcon,
+	RefreshIcon,
+	usePageSlot,
+} from "@earendil-works/pi-roam/v1/web";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import type { PaneState, Place, ProfileTabs, TabIcon } from "./contract.ts";
 import styles from "./pane.module.css";
 import { Screen } from "./screen.tsx";
 import { useLive } from "./use-live.ts";
+import { ardiaWeb } from "./web-plugin.ts";
 
 type Button = "unbind" | "take" | "handBack" | "back" | "forward" | "reload" | "show" | "forgetHost";
+
+/** One of Pi Roam's machines the person may use. */
+export type MachineChoice = { readonly at: Place; readonly name: string; readonly offline: boolean };
 
 type Open = { tab: string } | { url: string; profile?: string };
 
 /** The server's methods as the pane calls them; each rejects with words for the person. */
 export type Calls = {
 	attach(): Promise<string>;
-	tabs(host: string): Promise<readonly ProfileTabs[]>;
-	icons(host: string): Promise<readonly TabIcon[]>;
-	bind(host: string, open: Open): Promise<void>;
-	press(button: Button, host?: string): Promise<void>;
+	tabs(at: Place): Promise<readonly ProfileTabs[]>;
+	icons(at: Place): Promise<readonly TabIcon[]>;
+	bind(at: Place, open: Open): Promise<void>;
+	press(button: Button, at?: Place): Promise<void>;
 	navigate(url: string): Promise<void>;
 };
 
@@ -26,9 +39,11 @@ export function addressOf(typed: string): string {
 	return /^(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$)/i.test(text) ? `http://${text}` : `https://${text}`;
 }
 
-export function ArdiaPane({ calls }: { calls: Calls }) {
+export function ArdiaPane({ calls, machines }: { calls: Calls; machines: readonly MachineChoice[] }) {
 	const live = useLive(calls.attach);
 	const [problem, setProblem] = useState("");
+	/** The list shown over the shared tab, to share another one or a new one instead. */
+	const [picking, setPicking] = useState<"another" | "new">();
 	const attempt = (work: Promise<unknown>) => {
 		setProblem("");
 		work.catch((reason: unknown) => setProblem(reason instanceof Error ? reason.message : String(reason)));
@@ -48,9 +63,30 @@ export function ArdiaPane({ calls }: { calls: Calls }) {
 			{state === undefined ? (
 				<div className={styles.empty}>{live.error ? "" : "Connecting…"}</div>
 			) : state.tab === undefined ? (
-				<Picker calls={calls} hosts={state.hosts} attempt={attempt} />
+				<Picker calls={calls} machines={machines} hosts={state.hosts} attempt={attempt} />
 			) : (
-				<Shared key={state.tab.host} calls={calls} tab={state.tab} live={live} attempt={attempt} />
+				<div className={styles.body}>
+					{/* Kept while the list covers it: a page at rest sends no new picture. */}
+					<div className={styles.body} inert={picking !== undefined}>
+						<Shared
+							key={`${state.tab.at} ${state.tab.id}`}
+							calls={calls}
+							tab={state.tab}
+							live={live}
+							attempt={attempt}
+							pick={setPicking}
+						/>
+					</div>
+					{picking && (
+						<Picker
+							calls={calls}
+							machines={machines}
+							hosts={state.hosts}
+							attempt={attempt}
+							over={{ ...state.tab, picking, close: () => setPicking(undefined) }}
+						/>
+					)}
+				</div>
 			)}
 		</div>
 	);
@@ -71,8 +107,44 @@ const COLORS: Readonly<Record<string, string>> = {
 	neutral: "#8e8e93",
 };
 
-function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly string[]; attempt: Attempt }) {
-	const [host, setHost] = useState(hosts.at(-1) ?? "");
+/** The icons read on this page, by place, and how long they are good for. */
+const readIcons = new Map<Place, { at: number; icons: ReadonlyMap<string, string> }>();
+const ICONS_MS = 60_000;
+
+/** Where the person last shared a tab from, kept on this device. */
+const Last = ardiaWeb.pageSlot<Place | null>("place", {
+	initial: null,
+	stored: { version: 1, schema: nullable(str()) },
+});
+
+type PickerProps = {
+	calls: Calls;
+	/** The session's own first. */
+	machines: readonly MachineChoice[];
+	/** Places over ssh used before. */
+	hosts: readonly Place[];
+	attempt: Attempt;
+	/** The shared tab the list lies over, if any, and how to go back to it. */
+	over?: { id: string; at: Place; picking: "another" | "new"; close: () => void };
+};
+
+function Picker({ calls, machines, hosts, attempt, over }: PickerProps) {
+	const [last, setLast] = usePageSlot(Last);
+	const [picked, setPicked] = useState(over?.at);
+	// Until the person picks a place, the first that answers: the last used, the session's own machine, then the others.
+	const [order] = useState(() => {
+		const online = machines.filter(({ offline }) => !offline).map(({ at }) => at);
+		const known = last !== null && (online.includes(last) || hosts.includes(last));
+		return known ? [last, ...online.filter((at) => at !== last)] : online;
+	});
+	const [skipped, setSkipped] = useState(0);
+	const at = picked ?? order[skipped] ?? machines[0]?.at ?? "";
+	const next = picked === undefined && skipped + 1 < order.length;
+	const box = useRef<HTMLInputElement>(null);
+	const covers = over !== undefined;
+	useEffect(() => {
+		if (covers) box.current?.focus();
+	}, [covers]);
 	const [adding, setAdding] = useState(false);
 	const [profiles, setProfiles] = useState<readonly ProfileTabs[]>();
 	/** By tab id. */
@@ -84,31 +156,49 @@ function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly strin
 	const [sharing, setSharing] = useState<string>();
 	const [filter, setFilter] = useState("");
 	const load = useCallback(
-		(at: string) => {
+		(from: Place) => {
 			setProfiles(undefined);
 			setFailed("");
 			let current = true;
-			calls.tabs(at).then(
+			calls.tabs(from).then(
 				(read) => current && setProfiles(read),
-				(reason: unknown) => current && setFailed(reason instanceof Error ? reason.message : String(reason)),
+				(reason: unknown) => {
+					if (!current) return;
+					if (next) setSkipped((count) => count + 1);
+					else setFailed(reason instanceof Error ? reason.message : String(reason));
+				},
 			);
-			// Without them the list is as good: a globe stands in.
-			calls.icons(at).then(
-				(read) =>
-					current && setIcons(new Map(read.flatMap(({ icon, tabs }) => tabs.map((tab) => [tab, icon] as const)))),
-				() => {},
-			);
+			// Without them the list is as good: a globe stands in. Reading them takes the machine a few seconds of work.
+			const known = readIcons.get(from);
+			setIcons(known?.icons ?? new Map());
+			if (known === undefined || Date.now() - known.at > ICONS_MS)
+				calls.icons(from).then(
+					(read) => {
+						const icons = new Map(read.flatMap(({ icon, tabs }) => tabs.map((tab) => [tab, icon] as const)));
+						readIcons.set(from, { at: Date.now(), icons });
+						if (current) setIcons(icons);
+					},
+					() => {},
+				);
 			return () => {
 				current = false;
 			};
 		},
-		[calls],
+		[calls, next],
 	);
-	useEffect(() => load(host), [load, host]);
+	useEffect(() => (at === "" ? setFailed("There is no machine you may use here.") : load(at)), [load, at]);
 	const chosen = profiles?.find(({ id }) => id === into) ?? profiles?.find(({ isDefault }) => isDefault);
 	function share(open: Open) {
 		setSharing("tab" in open ? open.tab : "new");
-		attempt(calls.bind(host, open).finally(() => setSharing(undefined)));
+		attempt(
+			calls
+				.bind(at, open)
+				.then(() => {
+					setLast(at);
+					over?.close();
+				})
+				.finally(() => setSharing(undefined)),
+		);
 	}
 	const words = filter.toLowerCase();
 	const shown = profiles
@@ -118,26 +208,39 @@ function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly strin
 		}))
 		.filter(({ tabs }) => tabs.length > 0);
 	return (
-		<div className={styles.picker}>
+		// biome-ignore lint/a11y/noStaticElementInteractions: Escape goes back to the tab from anywhere in the list.
+		<div
+			className={covers ? `${styles.picker} ${styles.over}` : styles.picker}
+			onKeyDown={(event) => {
+				if (event.key !== "Escape" || !over) return;
+				event.stopPropagation();
+				over.close();
+			}}
+		>
 			<div className={styles.row}>
 				<select
-					aria-label="Ardia on"
-					value={adding ? "+" : host}
+					aria-label="Machine"
+					value={adding ? "+" : at}
 					onChange={(event) => {
 						const { value } = event.target;
 						setAdding(value === "+");
-						if (value !== "+") setHost(value);
+						if (value !== "+") setPicked(value);
 					}}
 				>
-					<option value="">Ardia on this machine</option>
-					{[...new Set([...hosts, host])]
-						.filter((name) => name !== "")
-						.map((name) => (
-							<option key={name} value={name}>
-								Ardia on {name}
+					{machines.map((machine) => (
+						<option key={machine.at} value={machine.at} disabled={machine.offline}>
+							{machine.name}
+							{machine.offline && " (offline)"}
+						</option>
+					))}
+					{[...new Set([...hosts, at])]
+						.filter((place) => place.startsWith("ssh:"))
+						.map((place) => (
+							<option key={place} value={place}>
+								{place.slice(4)} (SSH)
 							</option>
 						))}
-					<option value="+">Another machine over SSH…</option>
+					<option value="+">Another host over SSH…</option>
 				</select>
 				{adding ? (
 					<form
@@ -146,7 +249,7 @@ function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly strin
 							event.preventDefault();
 							const name = String(new window.FormData(event.currentTarget).get("host")).trim();
 							if (name === "") return;
-							setHost(name);
+							setPicked(`ssh:${name}`);
 							setAdding(false);
 						}}
 					>
@@ -154,8 +257,19 @@ function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly strin
 						<button type="submit">Use</button>
 					</form>
 				) : (
-					<button type="button" title="Refresh" aria-label="Refresh tabs" onClick={() => load(host)}>
+					<button type="button" title="Refresh" aria-label="Refresh tabs" onClick={() => load(at)}>
 						<RefreshIcon size={16} />
+					</button>
+				)}
+				{over && (
+					<button
+						type="button"
+						className={styles.end}
+						title="Back to the shared tab"
+						aria-label="Back to the shared tab"
+						onClick={over.close}
+					>
+						<CloseIcon size={16} />
 					</button>
 				)}
 			</div>
@@ -167,8 +281,13 @@ function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly strin
 				}}
 			>
 				<input
+					ref={box}
 					aria-label="Find a tab or enter an address"
-					placeholder="Find a tab, or enter an address for a new one"
+					placeholder={
+						over?.picking === "new"
+							? "Enter an address for the new tab"
+							: "Find a tab, or enter an address for a new one"
+					}
 					autoComplete="off"
 					spellCheck={false}
 					value={filter}
@@ -195,16 +314,18 @@ function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly strin
 			</form>
 			{failed ? (
 				<div className={styles.empty}>
-					<p>{failed}</p>
-					{host !== "" && hosts.includes(host) && (
+					<p>
+						{picked === undefined && order.length > 1 ? `No Ardia answered on your machines. ${failed}` : failed}
+					</p>
+					{hosts.includes(at) && (
 						<button
 							type="button"
 							onClick={() => {
-								attempt(calls.press("forgetHost", host));
-								setHost("");
+								attempt(calls.press("forgetHost", at));
+								setPicked(undefined);
 							}}
 						>
-							Forget {host}
+							Forget {at.slice(4)}
 						</button>
 					)}
 				</div>
@@ -215,31 +336,25 @@ function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly strin
 			) : (
 				<div className={styles.tabs}>
 					{shown.map((profile) => (
-						<section key={profile.id} aria-label={profile.name}>
-							<h3>
-								<i style={{ backgroundColor: COLORS[profile.color] ?? profile.color }} />
-								<span>{profile.name}</span>
-								<small>{profile.tabs.length}</small>
-							</h3>
-							<ul>
-								{profile.tabs.map((row) => (
-									<li key={row.id}>
-										<button
-											type="button"
-											disabled={sharing !== undefined}
-											title={row.url}
-											onClick={() => share({ tab: row.id })}
-										>
-											{icons.has(row.id) ? <img src={icons.get(row.id)} alt="" /> : <PublicIcon size={16} />}
-											<span>{row.title}</span>
-											<small>
-												{sharing === row.id ? "Opening…" : row.url.replace(/^https?:\/\/(www\.)?/, "")}
-											</small>
-										</button>
-									</li>
-								))}
-							</ul>
-						</section>
+						<Profile key={profile.id} profile={profile} at={at} open={words !== ""}>
+							{profile.tabs.map((row) => (
+								<li key={row.id}>
+									<button
+										type="button"
+										aria-current={over?.at === at && over.id === row.id ? "true" : undefined}
+										disabled={sharing !== undefined}
+										title={row.url}
+										onClick={() => share({ tab: row.id })}
+									>
+										{icons.has(row.id) ? <img src={icons.get(row.id)} alt="" /> : <PublicIcon size={16} />}
+										<span>{row.title}</span>
+										<small>
+											{sharing === row.id ? "Opening…" : row.url.replace(/^https?:\/\/(www\.)?/, "")}
+										</small>
+									</button>
+								</li>
+							))}
+						</Profile>
 					))}
 				</div>
 			)}
@@ -251,14 +366,45 @@ function Picker({ calls, hosts, attempt }: { calls: Calls; hosts: readonly strin
 	);
 }
 
+/** Whether a profile's tabs show, kept on this device. */
+const Folds = ardiaWeb.pageSlot<boolean>("profile", { initial: true, stored: { version: 1, schema: bool() } });
+
+type ProfileProps = {
+	profile: ProfileTabs;
+	at: Place;
+	/** Open whatever was chosen: a search shows every match. */
+	open: boolean;
+	children: ReactNode;
+};
+
+function Profile({ profile, at, open, children }: ProfileProps) {
+	const [chosen, setChosen] = usePageSlot(Folds, `${at} ${profile.id}`);
+	const shows = open || chosen;
+	return (
+		<section aria-label={profile.name}>
+			<h3>
+				<button type="button" aria-expanded={shows} disabled={open} onClick={() => setChosen(!chosen)}>
+					<i style={{ backgroundColor: COLORS[profile.color] ?? profile.color }} />
+					<span>{profile.name}</span>
+					<small>{profile.tabs.length}</small>
+					<ChevronRightIcon size={16} />
+				</button>
+			</h3>
+			{shows && <ul>{children}</ul>}
+		</section>
+	);
+}
+
 type SharedProps = {
 	calls: Calls;
 	tab: NonNullable<PaneState["tab"]>;
 	live: ReturnType<typeof useLive>;
 	attempt: Attempt;
+	/** Shows the list of tabs over this one. */
+	pick: (what: "another" | "new") => void;
 };
 
-function Shared({ calls, tab, live, attempt }: SharedProps) {
+function Shared({ calls, tab, live, attempt, pick }: SharedProps) {
 	const [draft, setDraft] = useState<string>();
 	const yours = tab.control === "you";
 	const press = (button: Button) => () => attempt(calls.press(button));
@@ -274,6 +420,20 @@ function Shared({ calls, tab, live, attempt }: SharedProps) {
 						: undefined;
 	return (
 		<>
+			<div className={styles.row}>
+				<button
+					type="button"
+					className={styles.switch}
+					title="Switch to another tab"
+					onClick={() => pick("another")}
+				>
+					<span>{tab.title || tab.url || "Tab"}</span>
+					<ChevronRightIcon size={16} />
+				</button>
+				<button type="button" title="New tab" aria-label="New tab" onClick={() => pick("new")}>
+					<AddIcon />
+				</button>
+			</div>
 			<form
 				className={styles.row}
 				onSubmit={(event) => {

@@ -3,7 +3,9 @@
 // and one still running is cancelled and its answer dropped.
 
 import type { PaneInput, PaneState, ToolName } from "./contract.ts";
-import { ArdiaError, type CommandSession, freePort, type Machine } from "./machine.ts";
+import { HOLD_SECONDS, type Holds } from "./holds.ts";
+import { ArdiaError } from "./link.ts";
+import { type CommandSession, freePort, type Machine } from "./machine.ts";
 
 /** A pane looking at the tab. */
 export type Viewer = {
@@ -17,11 +19,10 @@ type View = { readonly socket: WebSocket; readonly end: () => void };
 type Frame = { readonly jpeg: Uint8Array; readonly width: number; readonly height: number };
 
 /** How long Ardia keeps a tab drawing in the background after we last asked (its limit), and when we ask again. */
-const HOLD_SECONDS = 300;
 const HOLD_AGAIN_MS = 120_000;
 const TICK_MS = 1500;
 /** How long an unused command session stays open. */
-const IDLE_MS = 600_000;
+const IDLE_MS = 60_000;
 /** How long a sleeping tab may take to load. */
 const WAKE_MS = 30_000;
 const LOAD_MS = 30_000;
@@ -31,6 +32,7 @@ export class SharedTab {
 	readonly machine: Machine;
 	readonly id: string;
 	readonly #name: string;
+	readonly #holds: Holds;
 	readonly #viewers = new Set<Viewer>();
 	#session: Promise<CommandSession> | undefined;
 	#view: View | undefined;
@@ -46,11 +48,12 @@ export class SharedTab {
 	#closed = false;
 	#tab: Tab;
 
-	constructor(machine: Machine, id: string, name: string) {
+	constructor(machine: Machine, id: string, name: string, holds: Holds) {
 		this.machine = machine;
 		this.id = id;
 		this.#name = name;
-		this.#tab = { host: machine.host, title: "", url: "", control: "shared", agentBusy: false, view: "starting" };
+		this.#holds = holds;
+		this.#tab = { id, at: machine.at, title: "", url: "", control: "shared", agentBusy: false, view: "starting" };
 	}
 
 	get tab(): Tab {
@@ -72,7 +75,7 @@ export class SharedTab {
 		if (kept && !kept.ended) return kept;
 		if (this.#closed) throw new ArdiaError("This tab is no longer shared.");
 		const opening = (async () => {
-			const session = this.machine.session(this.#name);
+			const session = await this.machine.session(this.#name);
 			try {
 				await this.#select(session);
 				return session;
@@ -131,12 +134,10 @@ export class SharedTab {
 			await old?.close();
 		}
 		this.#held = Date.now();
-		await this.machine
-			.call("tabs.hold", { session: `${this.#name}-live`, tabs: [this.id], seconds: HOLD_SECONDS, live: true })
-			.catch((error: unknown) => {
-				this.#held = 0;
-				throw error;
-			});
+		await this.#holds.hold(this.machine, this.id).catch((error: unknown) => {
+			this.#held = 0;
+			throw error;
+		});
 	}
 
 	/** Reads the tab's title and address. */
@@ -410,10 +411,7 @@ export class SharedTab {
 		await this.#starting?.catch(() => {});
 		this.#view?.end();
 		const session = await this.#session?.catch(() => undefined);
-		await Promise.all([
-			session?.close(),
-			this.#held > 0 && this.machine.call("tabs.release", { session: `${this.#name}-live` }).catch(() => {}),
-		]);
+		await Promise.all([session?.close(), this.#holds.release(this.machine, this.id).catch(() => {})]);
 	}
 }
 
