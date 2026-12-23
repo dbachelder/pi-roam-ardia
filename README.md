@@ -4,8 +4,8 @@ A [Pi Roam](https://pi.dev/roam) plugin that puts a live [Ardia](https://ardia.d
 you and the agent. It is your own tab, with your sign-ins: it stays in Ardia, and you can use it in both places.
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/live-light.png">
-  <img alt="A session: the chat on the left, a live Wikipedia tab from Ardia on the right" src="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/live-dark.png" width="1000">
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/live-dark.png">
+  <img alt="Pi signs up on a band's page in a live Ardia tab, a comment on its tickets button makes the button huge, and the same tab is used on a phone" src="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/hero.webp" width="1000">
 </picture>
 
 ## Install
@@ -38,6 +38,11 @@ address for a new one. A sleeping tab wakes when you pick it, and Ardia keeps it
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/picker-light.png">
   <img alt="The list of open tabs, grouped by Ardia profile" src="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/picker-dark.png" width="500">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/live-light.png">
+  <img alt="A session: the chat on the left, a live Wikipedia tab from Ardia on the right" src="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/live-dark.png" width="1000">
 </picture>
 
 - The tab's name at the top opens the list again, to switch to another tab; **+** beside it is for a new one. The tab
