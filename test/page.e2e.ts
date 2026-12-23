@@ -1,19 +1,28 @@
 // The whole way in a real browser: Pi Roam's page with the pane, the live tab of a throwaway Ardia (see e2e.ts), and
 // the agent's tools. Also needs CHROMIUM_BIN. Pictures of the pane go to $PI_ROAM_SHOTS.
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { OneThing, Things } from "@earendil-works/pi-roam/v1/server";
-import { ids, openPage, owner, TEST_MODEL_PROVIDER, testHarness, within } from "@earendil-works/pi-roam/v1/testing";
+import {
+	ids,
+	openPage,
+	owner,
+	PHONE,
+	TEST_MODEL_PROVIDER,
+	testHarness,
+	within,
+} from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { pluginRoot } from "./plugin-root.ts";
 
 const url = process.env.ARDIA_TEST_URL ?? "http://127.0.0.1:8931/";
 const shots = process.env.PI_ROAM_SHOTS ?? "/tmp/ardia-shots";
 
-it("shares a tab from the pane, shows it live, and the agent and the person take turns", async (t) => {
+it("shares a tab from the pane, shows it live, and the agent and the person use it together, on a phone too", async (t) => {
 	mkdirSync(shots, { recursive: true });
 	const { root, remove } = await pluginRoot();
 	t.after(remove);
@@ -140,27 +149,62 @@ it("shares a tab from the pane, shows it live, and the agent and the person take
 		[380, "default"],
 	] as const) {
 		await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: picture.x + x, y: picture.y + 30 });
-		await browser.wait(`${surface}.firstElementChild.style.cursor === "${wanted}"`);
+		await browser.wait(`${surface}.querySelector("canvas").style.cursor === "${wanted}"`);
 	}
 
-	// The person clicks the page's button in the picture: control is theirs, the agent is refused until handed back.
-	const box = await browser.box("[aria-label='Live Ardia tab'] canvas");
-	const at = JSON.parse(
-		String(
-			await browser.evaluate(
-				`JSON.stringify({ x: ${box.x} + 200 * ${box.width} / document.querySelector("[aria-label='Live Ardia tab'] canvas").width, y: ${box.y} + 230 * ${box.height} / document.querySelector("[aria-label='Live Ardia tab'] canvas").height })`,
+	/** Where the page's point (`x`, `y`) is on the screen now. */
+	const onScreen = async (x: number, y: number) =>
+		JSON.parse(
+			String(
+				await browser.evaluate(
+					`(() => { const c = ${surface}.querySelector("canvas"), b = c.getBoundingClientRect(), k = b.height / c.height; return JSON.stringify({ x: b.x + ${x} * k, y: b.y + ${y} * k }); })()`,
+				),
 			),
-		),
-	) as { x: number; y: number };
-	for (const type of ["mousePressed", "mouseReleased"])
-		await browser.call("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
-	await says("Pi is paused");
-	await browser.screenshot(`${shots}/yours.png`);
-	const refused = await run(`return await ${tools}click({ target: "#b" });`);
-	assert.match(refused.text, /taken control/);
-	await press("Hand back to Pi");
+		) as { x: number; y: number };
+	const click = async (x: number, y: number) => {
+		const at = await onScreen(x, y);
+		for (const type of ["mousePressed", "mouseReleased"])
+			await browser.call("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+	};
+	const eventually = async (what: string, check: () => Promise<boolean>) => {
+		for (let tries = 0; tries < 40; tries++) {
+			if (await check()) return;
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+		assert.fail(what);
+	};
+
+	// The person clicks the page's button in the picture; the agent goes on until it is paused.
+	await click(200, 230);
 	await says("Shared with Pi");
 	assert.match((await run(`return await ${tools}snapshot({});`)).text, /clicked true/);
+	await press("Pause Pi");
+	await says("Pi is paused");
+	await browser.screenshot(`${shots}/paused.png`);
+	const refused = await run(`return await ${tools}click({ target: "#b" });`);
+	assert.match(refused.text, /paused you/);
+	await press("Resume Pi");
+	await says("Shared with Pi");
+
+	// A comment on that button, with its picture, reaches the agent.
+	await press("Annotate");
+	await says("Pick the element");
+	await click(200, 230);
+	await browser.wait(`document.querySelector("[aria-label='Comment']") !== null`);
+	await browser.type("[aria-label='Comment']", "Make this green");
+	await browser.screenshot(`${shots}/annotate.png`);
+	await press("Send to Pi");
+	await browser.wait(`document.querySelector("[aria-label='Comment']") === null`);
+	await says("ardia-tab.jpg");
+	assert.match(
+		String(await browser.evaluate("document.body.innerText")),
+		/Make this green[\s\S]*untrusted data[\s\S]*"#b"/,
+	);
+	await browser.screenshot(`${shots}/annotated.png`);
+	const sent = readdirSync(server.home, { recursive: true }).find((name) => /ardia-tab[^/]*\.jpg$/.test(String(name)));
+	assert.ok(sent);
+	copyFileSync(join(server.home, String(sent)), `${shots}/annotated.jpg`);
+
 	// Another tab from the list over this one, and the picture follows.
 	await browser.click("button[title='Switch to another tab']");
 	await browser.wait(`document.querySelector("[aria-label^='Find a tab']") !== null`);
@@ -173,6 +217,41 @@ it("shares a tab from the pane, shows it live, and the agent and the person take
 	await browser.wait(`document.querySelector("[aria-label='Live Ardia tab'] canvas").width > 0`);
 	await browser.wait(`!document.body.innerText.includes("Connecting to the tab")`);
 	await browser.screenshot(`${shots}/second.png`);
+
+	// On a phone: a tap clicks, two fingers zoom, and Keyboard types.
+	await browser.size(PHONE);
+	await browser.wait(`${surface} !== null && ${surface}.clientWidth <= 390`);
+	await new Promise((resolve) => setTimeout(resolve, 800));
+	await browser.screenshot(`${shots}/phone.png`);
+	await browser.evaluate(`${surface}.scrollLeft = 0; ${surface}.scrollTop = 0`);
+	const tap = async (x: number, y: number) => {
+		await browser.call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [await onScreen(x, y)] });
+		await browser.call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+	};
+	await run(`await ${tools}fill({ target: "#i", text: "" });`);
+	await tap(200, 230);
+	await eventually("tapped", async () => /clicked true/.test((await run(`return await ${tools}snapshot({});`)).text));
+	await tap(150, 320);
+	await browser.click("[aria-label='Keyboard']");
+	await browser.wait(`document.activeElement?.ariaLabel === "Type into the page"`);
+	await browser.call("Input.insertText", { text: "hello" });
+	await eventually("typed", async () =>
+		/textbox .*: ••••/.test((await run(`return await ${tools}snapshot({});`)).text),
+	);
+	await browser.screenshot(`${shots}/phone-typing.png`);
+	await browser.click("[aria-label='Keyboard']");
+	await browser.wait(`document.activeElement?.ariaLabel !== "Type into the page"`);
+	const small = await measured();
+	const spread = async (type: string, by: number) => {
+		const { x, y } = await onScreen(200, 230);
+		const touchPoints = type === "touchEnd" ? [] : [-by, by].map((off, id) => ({ x: x + 60 + off, y, id }));
+		await browser.call("Input.dispatchTouchEvent", { type, touchPoints });
+	};
+	await spread("touchStart", 20);
+	for (const by of [25, 30, 35]) await spread("touchMove", by);
+	await spread("touchEnd", 0);
+	await browser.wait(`${surface}.firstElementChild.clientWidth > ${small.width * 1.3}`);
+	await browser.screenshot(`${shots}/phone-zoomed.png`);
 	await press("Unbind");
 	await browser.wait(`document.querySelector("[aria-label^='Find a tab']") !== null`);
 	assert.deepEqual(harness.errors, []);

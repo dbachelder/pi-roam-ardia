@@ -13,7 +13,7 @@
 	color: var(--semantic-color-text-primary);
 	font-size: var(--semantic-typography-ui-secondary-font-size);
 }
-.pane :is(button, input, select) {
+.pane :is(button, input, select, textarea) {
 	box-sizing: border-box;
 	min-height: 28px;
 	padding: 4px 8px;
@@ -22,11 +22,11 @@
 	color: inherit;
 	font: inherit;
 }
-.pane :is(button, input, select, .screen):focus-visible {
+.pane :is(button, input, select, textarea, .screen):focus-visible {
 	outline: 2px solid var(--semantic-color-focus-halo);
 	outline-offset: -2px;
 }
-.pane :is(input, select) {
+.pane :is(input, select, textarea) {
 	background: var(--fill);
 	border: 1px solid var(--line);
 }
@@ -49,6 +49,9 @@
 }
 .pane button:enabled:hover {
 	background: var(--semantic-color-background-fill-ghost-hover);
+}
+.pane button[aria-pressed="true"] {
+	background: var(--fill);
 }
 .pane button.primary,
 .pane button.primary:enabled:hover {
@@ -232,11 +235,66 @@
 	overflow: auto;
 	overscroll-behavior: contain;
 	scrollbar-width: thin;
+	/* Fingers are the page's (touch.ts). */
+	touch-action: none;
 	user-select: none;
+	-webkit-touch-callout: none;
 }
-.screen canvas {
-	display: block;
+.picture {
+	position: relative;
 	margin-inline: auto;
+}
+.picture canvas {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+.outline {
+	position: absolute;
+	box-sizing: border-box;
+	border-radius: 2px;
+	outline: 2px solid red;
+	pointer-events: none;
+}
+.pane .phoneField {
+	position: absolute;
+	inset-block-end: 0;
+	width: 1px;
+	height: 1px;
+	min-height: 0;
+	padding: 0;
+	border: none;
+	opacity: 0;
+	/* A smaller one makes an iPhone zoom in. */
+	font-size: 16px;
+	pointer-events: none;
+	resize: none;
+}
+.pane .keyboard {
+	display: none;
+}
+@media (any-pointer: coarse) {
+	.pane .keyboard {
+		display: inline-flex;
+	}
+}
+.comment {
+	display: flex;
+	align-items: center;
+	flex: none;
+	gap: 4px;
+	padding: 6px;
+	border-block-end: 1px solid var(--line);
+}
+.comment p {
+	flex: 1;
+	margin: 0;
+	padding-inline-start: 6px;
+}
+.comment textarea {
+	flex: 1;
+	min-width: 0;
+	resize: none;
 }
 .zoom {
 	display: flex;
@@ -266,8 +324,8 @@
 .status[data-control="pi"] span::before {
 	background: var(--semantic-color-background-fill-primary-information);
 }
-.status[data-control="you"] span::before {
-	background: var(--semantic-color-text-positive);
+.status[data-control="paused"] span::before {
+	background: var(--semantic-color-text-negative);
 }
 .problem {
 	color: var(--semantic-color-text-negative);

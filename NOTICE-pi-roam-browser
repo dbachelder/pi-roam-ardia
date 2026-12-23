@@ -1,4 +1,5 @@
-access.ts and parts of the pane are adapted from pi-roam-browser (https://github.com/rolandkakonyi/pi-roam-browser):
+access.ts and parts of the pane are adapted from pi-roam-browser (https://github.com/rolandkakonyi/pi-roam-browser),
+touch.ts from Mario Zechner's fork of it (https://github.com/badlogic/pi-roam-browser), under the same license:
 
 MIT License
 

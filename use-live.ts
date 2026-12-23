@@ -72,10 +72,12 @@ export function useLive(attach: () => Promise<string>) {
 	return { canvas, size, state, error, send };
 }
 
-/** Draws one frame message: the page's width and height as 16-bit numbers, then a JPEG. Answers that size. */
+/** Draws one frame message: the page's width and height as 16-bit numbers, then a picture. Answers that size. */
 async function draw(data: ArrayBuffer, canvas: HTMLCanvasElement | null) {
 	const head = new DataView(data);
-	const picture = await createImageBitmap(new Blob([new Uint8Array(data, 4)], { type: "image/jpeg" }));
+	const bytes = new Uint8Array(data, 4);
+	const type = bytes[0] === 0xff ? "image/jpeg" : "image/webp";
+	const picture = await createImageBitmap(new Blob([bytes], { type }));
 	if (canvas) {
 		if (canvas.width !== picture.width) canvas.width = picture.width;
 		if (canvas.height !== picture.height) canvas.height = picture.height;

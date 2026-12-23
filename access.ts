@@ -1,5 +1,6 @@
 // Who may use a session's Ardia tab. The tab is signed in as the owner, so: the Pi's owner and the session's own agents,
-// and only while nobody else is let into the session. Adapted from pi-roam-browser (see LICENSE).
+// and only while nobody else is let into the session. Adapted from pi-roam-browser (see
+// NOTICE-pi-roam-browser).
 
 import {
 	type Ctx,

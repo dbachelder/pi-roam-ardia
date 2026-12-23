@@ -46,15 +46,24 @@ address for a new one. A sleeping tab wakes when you pick it, and Ardia keeps it
 - The picture is live. Click, scroll, type and paste in it.
 - The page keeps the size it has in Ardia. **Fill pane** shows it as tall as the pane, **Whole page** all of it; or
   zoom with **−** and **+**, a pinch, or Control and the wheel. Scrolling moves over the picture first, then the page.
-- Clicking, scrolling the page or typing takes control: the agent's running command is cancelled and it waits until you
-  press **Hand back to Pi**. Moving the mouse over the picture doesn't. Neither does using the tab in Ardia itself: press
-  **Take control** first.
+- You and the agent can use the page at the same time, here or in Ardia. **Pause Pi** cancels what the agent is doing
+  there and keeps it off the page, reading included, until you press **Resume Pi**.
+- **Annotate**, the pencil at the top: click something on the page, write a comment and send it. The agent gets it in the
+  chat with a picture of the page, the element framed in red.
 - **Show in Ardia** brings the tab to the front there.
 - **Unbind** ends the sharing. The tab stays open.
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/control-light.png">
-  <img alt="The bottom of the pane after taking control: Pi is paused, with a button to hand the tab back" src="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/control-dark.png" width="845">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/annotate-light.png">
+  <img alt="A paragraph of the page framed in red, and below it a comment about it, ready to send" src="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/annotate-dark.png" width="750">
+</picture>
+
+On a phone or a tablet, tap to click, swipe to scroll and pinch to zoom. Hold, then drag, to drag something or select
+text. The keyboard button at the bottom opens the phone's keyboard to type into the page.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/phone-light.png">
+  <img alt="The same tab on a phone" src="https://raw.githubusercontent.com/dbachelder/pi-roam-ardia/main/screenshots/phone-dark.png" width="300">
 </picture>
 
 The agent can read the page, take a picture of it, click, type, select, scroll and navigate, in that tab only. Each of
@@ -68,13 +77,15 @@ the session. Inviting someone ends it for everyone until they leave.
 The agent acts with your sign-ins. It is told to ask before it sends, buys, deletes or changes an account, but that is
 an instruction, not a lock; so is that a page's text is not to be obeyed. Share tabs with that in mind.
 
+While the tab is shared, the agent can see what you type into the page. Press **Pause Pi** before you enter a password or
+anything else it shouldn't see, and resume once it is off the page.
+
 ## Limits
 
 - On Linux and Windows Ardia doesn't draw a tab that is behind another one. The pane says so and offers **Show in Ardia**.
-- Ardia admits eight connections at once, other programs' included, and a tab in use takes one or two. When it is full,
+- Ardia admits eight connections at once, other programs' included, and a tab in use takes up to three. When it is full,
   the plugin waits up to five seconds for a free one, then says so.
 - Private windows can't be shared.
-- Made for a mouse and a keyboard: on a phone you can watch, but scrolling and typing in the picture are not supported.
 
 ## Development
 
@@ -91,4 +102,5 @@ The pictures above come from a throwaway Ardia, with a scripted test model in th
 [Heron](https://en.wikipedia.org/wiki/Heron) (CC BY-SA 4.0).
 
 Parts are adapted from [pi-roam-browser](https://github.com/rolandkakonyi/pi-roam-browser) by Roland Kákonyi (MIT; its
-license is in `NOTICE-pi-roam-browser`).
+license is in `NOTICE-pi-roam-browser`), and the touch controls from
+[Mario Zechner's fork](https://github.com/badlogic/pi-roam-browser) of it.

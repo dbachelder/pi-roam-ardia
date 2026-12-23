@@ -107,8 +107,8 @@ export class Shares {
 			await tab.close();
 			throw error;
 		}
-		// A person who has control keeps it: another tab is no "go on" for the agent.
-		if (old?.tab.control === "you") tab.take();
+		// Another tab is no "go on" for a paused agent.
+		if (old?.tab.control === "paused") tab.pause();
 		this.#tabs.set(session, tab);
 		this.#kept.shares[session] = { at, tab: id };
 		if (at.startsWith("ssh:") && !this.#kept.hosts.includes(at)) this.#kept.hosts.push(at);

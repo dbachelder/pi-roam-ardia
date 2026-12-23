@@ -1,62 +1,87 @@
 // One Ardia tab shared with one session: its live view, the person's input and the agent's commands. The tab is the
-// person's own and stays open in Ardia whatever happens here. While `control` is "you" the agent's commands are refused,
-// and one still running is cancelled and its answer dropped.
+// person's own and stays open in Ardia whatever happens here. Both use it at once, as they would if the person used it
+// in Ardia. While it is paused the agent's commands are refused, and one still running is cancelled, its answer dropped.
 
-import type { PaneInput, PaneState, ToolName } from "./contract.ts";
-import { cursorOf, cursorScript } from "./cursor.ts";
+import type { PaneInput, PaneState, Picked, ToolName } from "./contract.ts";
 import { HOLD_SECONDS, type Holds } from "./holds.ts";
+import { describedOf, describeScript, pointerOf, pointerScript } from "./in-page.ts";
 import { ArdiaError } from "./link.ts";
 import { type CommandSession, freePort, type Machine } from "./machine.ts";
+import { Paced } from "./paced.ts";
+import { TabSession } from "./tab-session.ts";
 
 /** A pane looking at the tab. */
 export type Viewer = {
 	state(): void;
-	/** One JPEG and the size of the page it shows, in CSS pixels. */
-	frame(jpeg: Uint8Array, width: number, height: number): void;
+	/** One picture (JPEG or WebP) and the size of the page it shows, in CSS pixels. */
+	frame(picture: Uint8Array, width: number, height: number): void;
 };
 
 type Tab = NonNullable<PaneState["tab"]>;
 type View = { readonly socket: WebSocket; readonly end: () => void };
-type Frame = { readonly jpeg: Uint8Array; readonly width: number; readonly height: number };
+type Frame = { readonly picture: Uint8Array; readonly width: number; readonly height: number };
 
 /** How long Ardia keeps a tab drawing in the background after we last asked (its limit), and when we ask again. */
 const HOLD_AGAIN_MS = 120_000;
 const TICK_MS = 1500;
-/** How long an unused command session stays open. */
+/** How long an unused command session stays open. The agent's keeps the refs of its last snapshot a while longer. */
 const IDLE_MS = 60_000;
-/** How long a sleeping tab may take to load. */
-const WAKE_MS = 30_000;
+const AGENT_IDLE_MS = 120_000;
 const LOAD_MS = 30_000;
-const PAUSED = "The person has taken control of this tab. Wait until they hand it back; do not retry in a loop.";
+/** How long the page must rest before its sharp picture is taken: less than a text cursor takes to blink. */
+const STILL_MS = 300;
+/** The sharp pictures kept: enough for the two of a blinking cursor. */
+const SHARP = 4;
+/** How long a key or a click takes to arrive at most: it goes another way than a paste, and nothing tells when. */
+const ARRIVES_MS = 100;
+const PAUSED = "The person has paused you in this tab. Wait until they let you go on; do not retry in a loop.";
 
 export class SharedTab {
 	readonly machine: Machine;
 	readonly id: string;
-	readonly #name: string;
 	readonly #holds: Holds;
 	readonly #viewers = new Set<Viewer>();
-	#session: Promise<CommandSession> | undefined;
+	/**
+	 * The live view's and the person's, only while a pane looks: Ardia admits few. A session runs one command after
+	 * another, input included, so the agent has its own.
+	 */
+	readonly #own: TabSession;
+	readonly #agent: TabSession;
+	readonly #paced = new Paced((input) => {
+		if (input.type !== "input_mouse" || !["mouseMoved", "mouseWheel"].includes(input.eventType))
+			this.#hit = Date.now();
+		if (this.#view?.socket.readyState === WebSocket.OPEN) this.#view.socket.send(JSON.stringify(input));
+	});
 	#view: View | undefined;
 	#starting: Promise<void> | undefined;
 	#timer: NodeJS.Timeout | undefined;
-	#idle: NodeJS.Timeout | undefined;
-	/** The pastes and chords still on their way. */
-	#typing: Promise<void> | undefined;
+	#still: NodeJS.Timeout | undefined;
+	#sharpening = false;
+	/** The latest sharp pictures by the frame they stand for: a cursor that blinks brings the same two frames forever. */
+	readonly #sharp = new Map<string, Uint8Array>();
+	/** The person's input still on its way behind a paste or a chord. */
+	#queue: Promise<void> = Promise.resolve();
+	#queued = 0;
+	/** When the last key or click went. */
+	#hit = 0;
 	/** Where the person last pointed, while the page is still to be asked about it. */
 	#pointed: { x: number; y: number } | undefined;
 	#asking = false;
 	#held = 0;
 	#agents = 0;
 	#pause = new AbortController();
+	/** The picture shown now, and Ardia's latest frame as it came. */
 	#last: Frame | undefined;
+	#lastData: string | undefined;
 	#closed = false;
 	#tab: Tab;
 
 	constructor(machine: Machine, id: string, name: string, holds: Holds) {
 		this.machine = machine;
 		this.id = id;
-		this.#name = name;
 		this.#holds = holds;
+		this.#own = new TabSession(machine, id, name, IDLE_MS, () => this.#viewers.size > 0);
+		this.#agent = new TabSession(machine, id, `${name}-pi`, AGENT_IDLE_MS, () => this.#agents > 0);
 		this.#tab = { id, at: machine.at, title: "", url: "", control: "shared", agentBusy: false, view: "starting" };
 	}
 
@@ -71,60 +96,10 @@ export class SharedTab {
 		for (const viewer of this.#viewers) viewer.state();
 	}
 
-	/** The command session, on this tab; made again when the last one ended (Ardia quit, ssh dropped). */
-	async #commands(): Promise<CommandSession> {
-		clearTimeout(this.#idle);
-		this.#idle = setTimeout(() => void this.#rest(), IDLE_MS).unref();
-		const kept = await this.#session?.catch(() => undefined);
-		if (kept && !kept.ended) return kept;
-		if (this.#closed) throw new ArdiaError("This tab is no longer shared.");
-		const opening = (async () => {
-			const session = await this.machine.session(this.#name);
-			try {
-				await this.#select(session);
-				return session;
-			} catch (error) {
-				await session.close();
-				throw error;
-			}
-		})();
-		this.#session = opening;
-		opening.catch(() => {
-			if (this.#session === opening) this.#session = undefined;
-		});
-		return opening;
-	}
-
-	/** Points `session` at the tab, waking it first when Ardia let it sleep or hasn't loaded it since it started. */
-	async #select(session: CommandSession): Promise<void> {
-		const until = Date.now() + WAKE_MS;
-		for (let woken = false; ; ) {
-			try {
-				await session.run(["tab", this.id]);
-				return;
-			} catch (error) {
-				const { code } = error as ArdiaError;
-				if (Date.now() > until || (code !== "tab_asleep" && !(woken && code === "timeout"))) throw error;
-				if (!woken) await this.machine.call("apply", { ops: [{ op: "tab.wake", tabs: [this.id] }] });
-				woken = true;
-				await new Promise((resolve) => setTimeout(resolve, 250));
-			}
-		}
-	}
-
-	/** Lets go of the machine while nobody looks and the agent does nothing; the next use connects again. */
-	async #rest(): Promise<void> {
-		if (this.#viewers.size > 0 || this.#agents > 0) return;
-		const session = await this.#session?.catch(() => undefined);
-		this.#session = undefined;
-		await session?.close();
-	}
-
 	/** Reaches the tab once, so a share of one that is gone fails at once. */
 	async connect(): Promise<void> {
 		await this.#hold();
-		await (await this.#commands()).run(["get", "url"]);
-		await this.#look();
+		await this.#look(await this.#agent.get());
 	}
 
 	/** Asks Ardia to keep the tab loaded and, on macOS, drawing while it isn't in front. */
@@ -132,11 +107,7 @@ export class SharedTab {
 		const age = Date.now() - this.#held;
 		if (age < HOLD_AGAIN_MS) return;
 		// The hold ran out while nobody used the tab: it may have gone to sleep, so it is looked up again.
-		if (age > HOLD_SECONDS * 1000 && this.#session) {
-			const old = await this.#session.catch(() => undefined);
-			this.#session = undefined;
-			await old?.close();
-		}
+		if (age > HOLD_SECONDS * 1000) await Promise.all([this.#own.end(), this.#agent.end()]);
 		this.#held = Date.now();
 		await this.#holds.hold(this.machine, this.id).catch((error: unknown) => {
 			this.#held = 0;
@@ -145,8 +116,7 @@ export class SharedTab {
 	}
 
 	/** Reads the tab's title and address. */
-	async #look(): Promise<void> {
-		const session = await this.#commands();
+	async #look(session: CommandSession): Promise<void> {
 		const [title, url] = (await Promise.all([session.run(["get", "title"]), session.run(["get", "url"])])) as [
 			{ title?: string },
 			{ url?: string },
@@ -156,7 +126,7 @@ export class SharedTab {
 
 	watch(viewer: Viewer): () => void {
 		this.#viewers.add(viewer);
-		if (this.#last) viewer.frame(this.#last.jpeg, this.#last.width, this.#last.height);
+		if (this.#last) viewer.frame(this.#last.picture, this.#last.width, this.#last.height);
 		if (this.#viewers.size === 1) void this.#tick();
 		return () => {
 			this.#viewers.delete(viewer);
@@ -172,7 +142,7 @@ export class SharedTab {
 		clearTimeout(this.#timer);
 		try {
 			await this.#hold();
-			await this.#look();
+			await this.#look(await this.#own.get());
 			this.#starting ??= this.#startView().finally(() => {
 				this.#starting = undefined;
 			});
@@ -191,7 +161,7 @@ export class SharedTab {
 
 	/** A tab behind another one draws nothing where Ardia can't keep it drawing (Linux): the picture would be stale. */
 	async #checkDrawn(): Promise<void> {
-		const session = await this.#commands();
+		const session = await this.#own.get();
 		const seen = (await session.run(["eval", "--isolated", "document.visibilityState"])) as { result?: unknown };
 		if (seen.result === "hidden") throw new ArdiaError("The tab is behind another one.", "tab_hidden");
 	}
@@ -204,8 +174,8 @@ export class SharedTab {
 		// The next look starts over: Ardia may have quit, slept or given the tab another page.
 		this.#held = 0;
 		this.#view?.end();
-		await (await this.#session?.catch(() => undefined))?.close();
-		this.#session = undefined;
+		// The agent's command may still end well; a session it doesn't use starts over too.
+		await Promise.all([this.#own.end(), this.#agents === 0 && this.#agent.end()]);
 		const gone = await this.machine.call("tabs.get", { tab: this.id }).then(
 			() => false,
 			(reason: unknown) => reason instanceof Error && reason.message.startsWith("There's no tab"),
@@ -216,7 +186,7 @@ export class SharedTab {
 
 	async #startView(): Promise<void> {
 		if (this.#view || this.#viewers.size === 0) return;
-		const session = await this.#commands();
+		const session = await this.#own.get();
 		// One a server that ended badly left on: its token is gone with it.
 		await session.run(["stream", "disable"]);
 		const port = await freePort();
@@ -256,8 +226,12 @@ export class SharedTab {
 		const view = this.#view;
 		if (!view) return;
 		view.end();
+		clearTimeout(this.#still);
+		this.#paced.clear();
 		this.#last = undefined;
-		await (await this.#commands()).run(["stream", "disable"]).catch(() => {});
+		this.#lastData = undefined;
+		this.#sharp.clear();
+		await (await this.#own.get()).run(["stream", "disable"]).catch(() => {});
 	}
 
 	#message(text: string): void {
@@ -266,59 +240,94 @@ export class SharedTab {
 			data?: string;
 			metadata?: { deviceWidth?: number; deviceHeight?: number };
 		};
-		if (message.type !== "frame" || message.data === undefined) return;
+		// Ardia repeats a frame when a picture is taken: the sharp one stays.
+		if (message.type !== "frame" || message.data === undefined || message.data === this.#lastData) return;
+		this.#lastData = message.data;
+		const sharp = this.#sharp.get(message.data);
 		const frame = {
-			jpeg: Buffer.from(message.data, "base64"),
+			picture: sharp ?? Buffer.from(message.data, "base64"),
 			width: Math.round(message.metadata?.deviceWidth ?? 0),
 			height: Math.round(message.metadata?.deviceHeight ?? 0),
 		};
+		this.#show(frame);
+		clearTimeout(this.#still);
+		if (!sharp) this.#sharpenSoon(frame, message.data);
+	}
+
+	#sharpenSoon(frame: Frame, data: string): void {
+		this.#still = setTimeout(() => void this.#sharpen(frame, data), STILL_MS);
+	}
+
+	#show(frame: Frame): void {
 		this.#last = frame;
-		for (const viewer of this.#viewers) viewer.frame(frame.jpeg, frame.width, frame.height);
+		for (const viewer of this.#viewers) viewer.frame(frame.picture, frame.width, frame.height);
 	}
 
-	/** The person takes the tab: the agent's command in flight ends, the next ones are refused. */
-	take(): void {
-		if (this.#tab.control === "you") return;
+	/** Shows the page at rest as sharp as its own screen does, unless it moved again meanwhile. */
+	async #sharpen(frame: Frame, data: string): Promise<void> {
+		if (this.#last !== frame) return;
+		if (this.#sharpening) return this.#sharpenSoon(frame, data);
+		this.#sharpening = true;
+		try {
+			const picture = Buffer.from(await this.#screenshot(await this.#own.get(), "webp"), "base64");
+			if (this.#last !== frame) return;
+			this.#sharp.set(data, picture);
+			if (this.#sharp.size > SHARP) this.#sharp.delete(this.#sharp.keys().next().value!);
+			this.#show({ ...frame, picture });
+		} catch {
+			// The frame is good enough; the next look says what is wrong with the tab.
+		} finally {
+			this.#sharpening = false;
+		}
+	}
+
+	/** Stops the agent here: its command in flight ends, the next ones are refused. */
+	pause(): void {
+		if (this.#tab.control === "paused") return;
 		this.#pause.abort(new ArdiaError(PAUSED, "paused"));
-		this.#set({ control: "you" });
+		this.#set({ control: "paused" });
 	}
 
-	handBack(): void {
+	resume(): void {
 		if (this.#tab.control === "shared") return;
 		this.#pause = new AbortController();
 		this.#set({ control: "shared" });
 	}
 
-	/**
-	 * The person's mouse or keyboard, in the order it came: what follows a paste waits for it. Using the page takes
-	 * control; the mouse merely passing over it doesn't.
-	 */
+	/** The person's mouse or keyboard, in the order it came: what follows a paste or a chord waits for it. */
 	input(input: Exclude<PaneInput, { type: "ack" }>): void {
 		if (input.type === "paste" || input.type === "chord") {
-			this.take();
 			const argv = input.type === "paste" ? ["keyboard", "inserttext", "--", input.text] : ["press", input.key];
-			const typing = (this.#typing ?? Promise.resolve())
-				.then(async () => void (await (await this.#commands()).run(argv)))
-				.catch((error: unknown) => this.#set({ problem: error instanceof Error ? error.message : String(error) }))
-				.finally(() => {
-					if (this.#typing === typing) this.#typing = undefined;
-				});
-			this.#typing = typing;
-			return;
+			this.#later(async () => {
+				this.#paced.flush();
+				await new Promise((resolve) => setTimeout(resolve, this.#hit + ARRIVES_MS - Date.now()));
+				await (await this.#own.get()).run(argv);
+			});
+		} else if (this.#queued > 0) this.#later(async () => this.#direct(input));
+		else this.#direct(input);
+	}
+
+	#later(work: () => Promise<void>): void {
+		this.#queued++;
+		this.#queue = this.#queue
+			.then(work)
+			.catch((error: unknown) => this.#set({ problem: error instanceof Error ? error.message : String(error) }))
+			.finally(() => {
+				this.#queued--;
+			});
+	}
+
+	#direct(input: Extract<PaneInput, { type: "input_mouse" | "input_keyboard" }>): void {
+		if (input.type === "input_mouse") {
+			// Not while dragging: the pointer stays what it was.
+			if (input.button === "none" || input.eventType === "mouseReleased") {
+				this.#pointed = { x: input.x, y: input.y };
+				void this.#point();
+			}
+			// A mouse merely passing over the picture would close a menu the agent holds open.
+			if (input.eventType === "mouseMoved" && input.button === "none" && this.#agents > 0) return;
 		}
-		if (this.#typing) {
-			void this.#typing.then(() => this.input(input));
-			return;
-		}
-		// Not while dragging: the pointer stays what it was.
-		if (input.type === "input_mouse" && (input.button === "none" || input.eventType === "mouseReleased")) {
-			this.#pointed = { x: input.x, y: input.y };
-			void this.#point();
-		}
-		if (input.type === "input_mouse" && input.eventType === "mouseMoved") {
-			if (this.#tab.control !== "you") return;
-		} else this.take();
-		if (this.#view?.socket.readyState === WebSocket.OPEN) this.#view.socket.send(JSON.stringify(input));
+		this.#paced.push(input);
 	}
 
 	/** Asks the page which mouse pointer it wants, one question at a time, each about the latest place. */
@@ -329,9 +338,9 @@ export class SharedTab {
 			while (this.#pointed && this.#tab.view === "live" && !this.#closed) {
 				const { x, y } = this.#pointed;
 				this.#pointed = undefined;
-				const session = await this.#commands();
-				const { result } = (await session.run(["eval", "--isolated", cursorScript(x, y)])) as { result?: unknown };
-				this.#set({ cursor: cursorOf(result) });
+				const session = await this.#own.get();
+				const { result } = (await session.run(["eval", "--isolated", pointerScript(x, y)])) as { result?: unknown };
+				this.#set({ cursor: pointerOf(result) });
 			}
 		} catch {
 			// The pointer stays what it was; the next look says what is wrong with the tab.
@@ -353,23 +362,34 @@ export class SharedTab {
 		await this.machine.call("tabs.focus", { tab: this.id });
 	}
 
+	/** The element at a point of the page, and a picture of the page with it, for a person's comment. */
+	async pick(x: number, y: number): Promise<Picked> {
+		const session = await this.#own.get();
+		const { result } = (await session.run(["eval", "--isolated", describeScript(x, y)])) as { result?: unknown };
+		const described = describedOf(result);
+		if (!described) throw new ArdiaError("There is nothing to comment on at that point.");
+		const jpeg = await this.#screenshot(session, "jpeg");
+		await this.#look(session);
+		return { ...described, jpeg, title: this.#tab.title, url: this.#tab.url };
+	}
+
 	/** One tool call of the agent's. */
 	async agent(tool: ToolName, args: Readonly<Record<string, unknown>>): Promise<unknown> {
 		const { signal } = this.#pause;
 		if (tool === "status") {
-			await this.#look();
+			await this.#look(await this.#agent.get());
 			const { title, url, control } = this.#tab;
-			return { title, url, control: control === "you" ? "person" : "shared" };
+			return { title, url, control };
 		}
 		signal.throwIfAborted();
 		this.#agents++;
 		this.#set({ agentBusy: true });
 		try {
 			await this.#hold();
-			const session = await this.#commands();
+			const session = await this.#agent.get();
 			signal.throwIfAborted();
 			const answer = await this.#act(session, tool, args, signal);
-			// Never an answer from a page the person was already using.
+			// Nothing seen after the pause gets out: the person may be typing a password.
 			signal.throwIfAborted();
 			return answer;
 		} catch (error) {
@@ -395,21 +415,21 @@ export class SharedTab {
 		switch (tool) {
 			case "navigate":
 				await this.navigate(String(args.url));
-				return this.#loaded(signal);
+				return this.#loaded(session, signal);
 			case "back":
 			case "forward":
 			case "reload":
 				await this.move(tool);
-				return this.#loaded(signal);
+				return this.#loaded(session, signal);
 			case "screenshot":
-				return { jpeg: await this.#screenshot(session, signal) };
+				return { jpeg: await this.#screenshot(session, "jpeg", signal) };
 			default:
 				return session.run(argvOf(tool, args), signal, 45_000);
 		}
 	}
 
 	/** Waits until the tab stopped loading (half a minute at most); where it is then. */
-	async #loaded(signal: AbortSignal): Promise<unknown> {
+	async #loaded(session: CommandSession, signal: AbortSignal): Promise<unknown> {
 		const until = Date.now() + LOAD_MS;
 		let loading = true;
 		while (loading && Date.now() < until) {
@@ -417,15 +437,17 @@ export class SharedTab {
 			signal.throwIfAborted();
 			loading = ((await this.machine.call("tabs.get", { tab: this.id })) as { loading?: boolean }).loading === true;
 		}
-		await this.#look();
+		await this.#look(session);
 		return { title: this.#tab.title, url: this.#tab.url, ...(loading ? { stillLoading: true } : {}) };
 	}
 
-	async #screenshot(session: CommandSession, signal: AbortSignal): Promise<string> {
+	/** What the tab shows, in base64. */
+	async #screenshot(session: CommandSession, format: "jpeg" | "webp", signal?: AbortSignal): Promise<string> {
 		const folder = (await this.machine.shell("mktemp -d")).trim();
+		const quality = format === "webp" ? ["--screenshot-quality", "90"] : [];
 		try {
-			await session.run(["screenshot", `${folder}/page.jpg`, "--screenshot-format", "jpeg"], signal);
-			return (await this.machine.shell('base64 < "$1/page.jpg"', [folder])).replaceAll(/\s/g, "");
+			await session.run(["screenshot", `${folder}/page`, "--screenshot-format", format, ...quality], signal);
+			return (await this.machine.shell('base64 < "$1/page"', [folder])).replaceAll(/\s/g, "");
 		} finally {
 			await this.machine.shell('rm -rf "$1"', [folder]).catch(() => {});
 		}
@@ -435,12 +457,16 @@ export class SharedTab {
 	async close(): Promise<void> {
 		this.#closed = true;
 		clearTimeout(this.#timer);
-		clearTimeout(this.#idle);
+		clearTimeout(this.#still);
+		this.#paced.clear();
 		this.#pause.abort(new ArdiaError("This tab is no longer shared.", "unshared"));
 		await this.#starting?.catch(() => {});
 		this.#view?.end();
-		const session = await this.#session?.catch(() => undefined);
-		await Promise.all([session?.close(), this.#holds.release(this.machine, this.id).catch(() => {})]);
+		await Promise.all([
+			this.#own.close(),
+			this.#agent.close(),
+			this.#holds.release(this.machine, this.id).catch(() => {}),
+		]);
 	}
 }
 

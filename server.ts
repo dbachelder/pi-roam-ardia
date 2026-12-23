@@ -128,24 +128,21 @@ export default defineFacet((host) => {
 						if (button === "unbind") return ready().unbind(session);
 						if (button === "forgetHost") return at && ready().forgetHost(session, at);
 						const tab = ready().get(session);
-						if (button === "take") tab.take();
-						else if (button === "handBack") tab.handBack();
+						if (button === "pause") tab.pause();
+						else if (button === "resume") tab.resume();
 						else if (button === "show") await tab.show();
-						else {
-							tab.take();
-							await tab.move(button);
-						}
+						else await tab.move(button);
 					});
 					return DONE;
 				},
 				navigate: async ({ url }, ctx) => {
 					await checkAccess(things, session, "owner", ctx);
-					await said(async () => {
-						const tab = ready().get(session);
-						tab.take();
-						await tab.navigate(url);
-					});
+					await said(async () => ready().get(session).navigate(url));
 					return DONE;
+				},
+				pick: async ({ x, y }, ctx) => {
+					await checkAccess(things, session, "owner", ctx);
+					return said(async () => ready().get(session).pick(x, y));
 				},
 				attach: async (_args, ctx) => {
 					await checkAccess(things, session, "owner", ctx);

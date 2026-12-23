@@ -60,6 +60,17 @@ export const TOOL_NAMES = Object.keys(TOOLS) as [ToolName, ...ToolName[]];
 
 export const ArdiaToolsKind = ardiaPlugin.thing("tools", toolSwitches(TOOL_NAMES, "Ardia tools"));
 
+/** An element the person picked to comment on, where it is on the page (CSS pixels), and a picture of the page. */
+export const Picked = obj({
+	title: str(),
+	url: str(),
+	/** What it is, as JSON the page gave: untrusted. */
+	element: str(),
+	region: obj({ x: num(), y: num(), width: num(), height: num() }),
+	jpeg: str(),
+});
+export type Picked = Static<typeof Picked>;
+
 const Done = lit("done");
 const none = obj({});
 
@@ -88,12 +99,14 @@ export const Ardia = ardiaPlugin.remote("ardia", {
 		/** The owner's: a button of the pane. Unbind leaves the tab open in Ardia. */
 		press: method(
 			obj({
-				button: oneOf("unbind", "take", "handBack", "back", "forward", "reload", "show", "forgetHost"),
+				button: oneOf("unbind", "pause", "resume", "back", "forward", "reload", "show", "forgetHost"),
 				at: opt(Place),
 			}),
 			Done,
 		),
 		navigate: method(obj({ url }), Done),
+		/** The owner's: the element at a point of the page, in CSS pixels. */
+		pick: method(obj({ x: num(), y: num() }), Picked),
 		/** The owner's: a single-use address of the live view's socket. */
 		attach: method(none, obj({ url: str() })),
 		/** The agent's: one tool call in the bound tab; answers JSON. */
@@ -110,7 +123,7 @@ export type PaneState = {
 		readonly at: Place;
 		readonly title: string;
 		readonly url: string;
-		readonly control: "shared" | "you";
+		readonly control: "shared" | "paused";
 		readonly agentBusy: boolean;
 		readonly view: "starting" | "live" | "hidden" | "closed" | "lost";
 		readonly problem?: string;

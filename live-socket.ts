@@ -1,5 +1,5 @@
 // The pane's socket: state as JSON text, frames as binary (the page's width and height as two 16-bit numbers, then a
-// JPEG), input and acks back. A slow pane gets the newest frame when it has drawn the last ones, never a backlog.
+// JPEG or a WebP), input and acks back. A slow pane gets the newest frame when it has drawn the last ones, never a backlog.
 
 import { checkValue, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { WebSocketHandle } from "@earendil-works/pi-roam/v1/server";
@@ -40,11 +40,11 @@ export function serveLive(
 			unwatch =
 				now?.watch({
 					state: sendState,
-					frame: (jpeg, width, height) => {
+					frame: (picture, width, height) => {
 						const head = Buffer.alloc(4);
 						head.writeUInt16BE(width, 0);
 						head.writeUInt16BE(height, 2);
-						waiting = Buffer.concat([head, jpeg]);
+						waiting = Buffer.concat([head, picture]);
 						flush();
 					},
 				}) ?? (() => {});

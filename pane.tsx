@@ -4,19 +4,21 @@ import {
 	ChevronLeftIcon,
 	ChevronRightIcon,
 	CloseIcon,
+	DrawIcon,
 	PublicIcon,
 	RefreshIcon,
 	usePageSlot,
 } from "@earendil-works/pi-roam/v1/web";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import type { PaneState, Place, ProfileTabs, TabIcon } from "./contract.ts";
+import type { PaneState, Picked, Place, ProfileTabs, TabIcon } from "./contract.ts";
 import styles from "./pane.module.css";
+import { KeyboardButton, PhoneField } from "./phone-keyboard.tsx";
 import { Screen } from "./screen.tsx";
 import { useLive } from "./use-live.ts";
 import { ardiaWeb } from "./web-plugin.ts";
 import { clampZoom, scaleOf, ZoomControl, ZoomSlot } from "./zoom.tsx";
 
-type Button = "unbind" | "take" | "handBack" | "back" | "forward" | "reload" | "show" | "forgetHost";
+type Button = "unbind" | "pause" | "resume" | "back" | "forward" | "reload" | "show" | "forgetHost";
 
 /** One of Pi Roam's machines the person may use. */
 export type MachineChoice = { readonly at: Place; readonly name: string; readonly offline: boolean };
@@ -31,7 +33,12 @@ export type Calls = {
 	bind(at: Place, open: Open): Promise<void>;
 	press(button: Button, at?: Place): Promise<void>;
 	navigate(url: string): Promise<void>;
+	/** The element at a point of the page. */
+	pick(x: number, y: number): Promise<Picked>;
 };
+
+/** Sends the agent a comment on `picked`; `viewport` is how wide the page is. */
+export type Comment = (picked: Picked, comment: string, viewport: number) => Promise<void>;
 
 /** What was typed as an address: http for this machine's own servers, else https. */
 export function addressOf(typed: string): string {
@@ -40,7 +47,9 @@ export function addressOf(typed: string): string {
 	return /^(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$)/i.test(text) ? `http://${text}` : `https://${text}`;
 }
 
-export function ArdiaPane({ calls, machines }: { calls: Calls; machines: readonly MachineChoice[] }) {
+type PaneProps = { calls: Calls; comment: Comment; machines: readonly MachineChoice[] };
+
+export function ArdiaPane({ calls, comment, machines }: PaneProps) {
 	const live = useLive(calls.attach);
 	const [problem, setProblem] = useState("");
 	/** The list shown over the shared tab, to share another one or a new one instead. */
@@ -72,6 +81,7 @@ export function ArdiaPane({ calls, machines }: { calls: Calls; machines: readonl
 						<Shared
 							key={`${state.tab.at} ${state.tab.id}`}
 							calls={calls}
+							comment={comment}
 							tab={state.tab}
 							live={live}
 							attempt={attempt}
@@ -442,8 +452,63 @@ function Profile({ profile, at, open, children }: ProfileProps) {
 	);
 }
 
+type NoteProps = {
+	/** None until an element is picked. */
+	picked: Picked | undefined;
+	send: (comment: string) => Promise<void>;
+	close: () => void;
+};
+
+/** Under the picture while the person comments on an element. */
+function Note({ picked, send, close }: NoteProps) {
+	const [sending, setSending] = useState(false);
+	if (!picked)
+		return (
+			<div className={styles.comment}>
+				<p>Pick the element to comment on.</p>
+				<button type="button" onClick={close}>
+					Cancel
+				</button>
+			</div>
+		);
+	return (
+		<form
+			className={styles.comment}
+			onSubmit={(event) => {
+				event.preventDefault();
+				const comment = String(new window.FormData(event.currentTarget).get("comment")).trim();
+				if (!comment || sending) return;
+				setSending(true);
+				send(comment).finally(() => setSending(false));
+			}}
+		>
+			<textarea
+				ref={(field) => field?.focus()}
+				name="comment"
+				rows={2}
+				required
+				disabled={sending}
+				aria-label="Comment"
+				placeholder="What should Pi do about it?"
+				onKeyDown={(event) => {
+					if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+					event.preventDefault();
+					event.currentTarget.form?.requestSubmit();
+				}}
+			/>
+			<button type="button" onClick={close}>
+				Cancel
+			</button>
+			<button type="submit" className={styles.primary} disabled={sending}>
+				{sending ? "Sending…" : "Send to Pi"}
+			</button>
+		</form>
+	);
+}
+
 type SharedProps = {
 	calls: Calls;
+	comment: Comment;
 	tab: NonNullable<PaneState["tab"]>;
 	live: ReturnType<typeof useLive>;
 	attempt: Attempt;
@@ -451,12 +516,36 @@ type SharedProps = {
 	pick: (what: "another" | "new") => void;
 };
 
-function Shared({ calls, tab, live, attempt, pick }: SharedProps) {
+function Shared({ calls, comment, tab, live, attempt, pick }: SharedProps) {
 	const [draft, setDraft] = useState<string>();
 	const [zoom, setZoom] = usePageSlot(ZoomSlot);
 	const [room, setRoom] = useState({ width: 0, height: 0 });
 	const scale = scaleOf(zoom, live.size, room);
-	const yours = tab.control === "you";
+	const paused = tab.control === "paused";
+	const field = useRef<HTMLTextAreaElement>(null);
+	/** Commenting on an element: "choose" one, or the one picked. */
+	const [note, setNote] = useState<"choose" | Picked>();
+	const picked = note === "choose" ? undefined : note;
+	const asking = useRef(false);
+	function choose(at: { x: number; y: number }) {
+		if (asking.current) return;
+		asking.current = true;
+		const found = calls.pick(at.x, at.y).then((pick) => setNote((now) => now && pick));
+		attempt(
+			found.finally(() => {
+				asking.current = false;
+			}),
+		);
+	}
+	async function send(text: string) {
+		const sent = comment(picked!, text, live.size.width);
+		attempt(sent);
+		// A comment that didn't go stays to be sent again.
+		await sent.then(
+			() => setNote(undefined),
+			() => {},
+		);
+	}
 	const press = (button: Button) => () => attempt(calls.press(button));
 	const cover =
 		tab.view === "starting"
@@ -482,6 +571,15 @@ function Shared({ calls, tab, live, attempt, pick }: SharedProps) {
 				</button>
 				<button type="button" title="New tab" aria-label="New tab" onClick={() => pick("new")}>
 					<AddIcon />
+				</button>
+				<button
+					type="button"
+					title="Comment on an element of the page"
+					aria-label="Annotate"
+					aria-pressed={note !== undefined}
+					onClick={() => setNote(note === undefined ? "choose" : undefined)}
+				>
+					<DrawIcon size={18} />
 				</button>
 				<ZoomControl zoom={zoom} scale={scale} set={setZoom} />
 			</div>
@@ -526,7 +624,10 @@ function Shared({ calls, tab, live, attempt, pick }: SharedProps) {
 					onRoom={setRoom}
 					cursor={tab.cursor}
 					send={live.send}
+					onPick={note === "choose" ? choose : undefined}
+					outline={picked?.region}
 				/>
+				<PhoneField field={field} send={live.send} />
 				{cover && (
 					<div className={styles.cover}>
 						<p>{cover}</p>
@@ -538,19 +639,20 @@ function Shared({ calls, tab, live, attempt, pick }: SharedProps) {
 					</div>
 				)}
 			</div>
-			<div className={styles.status} data-control={yours ? "you" : tab.agentBusy ? "pi" : "shared"}>
-				<span>
-					{yours ? "You have control · Pi is paused" : tab.agentBusy ? "Pi is using this tab" : "Shared with Pi"}
-				</span>
+			{note && <Note picked={picked} send={send} close={() => setNote(undefined)} />}
+			<div className={styles.status} data-control={paused ? "paused" : tab.agentBusy ? "pi" : "shared"}>
+				<span>{paused ? "Pi is paused" : tab.agentBusy ? "Pi is using this tab" : "Shared with Pi"}</span>
+				<KeyboardButton field={field} />
 				<button type="button" title="Pi loses this tab; it stays open in Ardia" onClick={press("unbind")}>
 					Unbind
 				</button>
 				<button
 					type="button"
-					className={yours ? styles.primary : undefined}
-					onClick={press(yours ? "handBack" : "take")}
+					className={paused ? styles.primary : undefined}
+					title={paused ? undefined : "Pi stops in this tab until you let it go on"}
+					onClick={press(paused ? "resume" : "pause")}
 				>
-					{yours ? "Hand back to Pi" : "Take control"}
+					{paused ? "Resume Pi" : "Pause Pi"}
 				</button>
 			</div>
 		</>

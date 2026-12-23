@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { after, before, it } from "node:test";
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import type { Place } from "../contract.ts";
+import { typed } from "../keys.ts";
 import { here, throughRoam } from "../link.ts";
 import { Machine } from "../machine.ts";
 import type { SharedTab } from "../shared-tab.ts";
@@ -74,26 +75,118 @@ it("streams the tab and lets the agent read, click, fill and take a picture", as
 	await until("more frames", () => frames > before + 10);
 });
 
-it("pauses the agent while the person uses the page, and only then", async () => {
-	tab.input({ type: "input_mouse", eventType: "mouseMoved", x: 5, y: 5, button: "none", modifiers: 0 });
-	assert.equal(tab.tab.control, "shared");
-	const waiting = tab.agent("wait", { milliseconds: 20_000 });
-	await new Promise((resolve) => setTimeout(resolve, 300));
+const click = (x: number, y: number) => {
 	for (const eventType of ["mousePressed", "mouseReleased"] as const)
-		tab.input({ type: "input_mouse", eventType, x: 200, y: 320, button: "left", clickCount: 1, modifiers: 0 });
-	assert.equal(tab.tab.control, "you");
-	await assert.rejects(waiting, /taken control/);
-	await assert.rejects(tab.agent("click", { target: "#b" }), /taken control/);
-	assert.deepEqual(await tab.agent("status", {}), { title: tab.tab.title, url: tab.tab.url, control: "person" });
-	tab.handBack();
+		tab.input({ type: "input_mouse", eventType, x, y, button: "left", clickCount: 1, modifiers: 0 });
+};
+const page = async (script: string) => String(await inPage(script));
+async function inPage(script: string): Promise<unknown> {
+	const other = await tab.machine.session("roam-test-page");
+	try {
+		await other.run(["tab", tab.id]);
+		return ((await other.run(["eval", script])) as { result?: unknown }).result;
+	} finally {
+		await other.close();
+	}
+}
+
+it("lets the person use the page while the agent's command runs, and pauses the agent when told", async () => {
+	await inPage('document.querySelector("#b").textContent = "not yet"');
+	const waiting = tab.agent("wait", { milliseconds: 20_000 });
+	waiting.catch(() => {});
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	const box = JSON.parse(
+		await page(
+			'JSON.stringify((({ x, y }) => ({ x: x + 5, y: y + 5 }))(document.querySelector("#b").getBoundingClientRect()))',
+		),
+	);
+	const started = Date.now();
+	click(box.x, box.y);
+	await until("clicked", async () => /clicked/.test(await page('document.querySelector("#b").textContent')));
+	assert.ok(Date.now() - started < 5000);
+	assert.deepEqual([tab.tab.control, tab.tab.agentBusy], ["shared", true]);
+	tab.pause();
+	await assert.rejects(waiting, /paused you/);
+	await assert.rejects(tab.agent("click", { target: "#b" }), /paused you/);
+	assert.deepEqual(await tab.agent("status", {}), { title: tab.tab.title, url: tab.tab.url, control: "paused" });
+	tab.resume();
 	await tab.agent("click", { target: "#b" });
 });
 
-it("tells which mouse pointer the page wants, without taking control", async () => {
-	const page = await tab.machine.session("roam-test-pointer");
-	await page.run(["tab", tab.id]);
-	const put = (html: string) =>
-		page.run(["eval", `document.body.insertAdjacentHTML("beforeend", ${JSON.stringify(html)})`]);
+it("keeps the order of what is typed, pasted and deleted", async () => {
+	await inPage('document.querySelector("#i").value = ""; document.querySelector("#i").focus()');
+	const key = (text: string) => {
+		for (const eventType of ["keyDown", "keyUp"] as const)
+			tab.input({
+				type: "input_keyboard",
+				eventType,
+				key: text,
+				code: "",
+				...(eventType === "keyDown" ? { text } : {}),
+				windowsVirtualKeyCode: text.toUpperCase().charCodeAt(0),
+				modifiers: 0,
+			});
+	};
+	key("a");
+	tab.input({ type: "paste", text: "bcd" });
+	key("e");
+	for (const input of typed("e", "")) tab.input(input as Parameters<SharedTab["input"]>[0]);
+	key("f");
+	tab.input({ type: "paste", text: "gh" });
+	tab.input({ type: "chord", key: "Backspace" });
+	key("i");
+	const value = () => page('document.querySelector("#i").value');
+	await until("typed", async () => (await value()).endsWith("i"));
+	assert.equal(await value(), "abcdfgi");
+});
+
+it("scrolls as far as many quick turns of the wheel come to, the view staying on", async () => {
+	await inPage('document.body.style.minHeight = "9000px"; scrollTo(0, 0)');
+	for (let turn = 0; turn < 300; turn++)
+		tab.input({
+			type: "input_mouse",
+			eventType: "mouseWheel",
+			x: 100,
+			y: 100,
+			button: "none",
+			deltaX: 0,
+			deltaY: 10,
+			modifiers: 0,
+		});
+	await until("scrolled", async () => Number(await page("String(Math.round(scrollY))")) === 3000);
+	assert.equal(tab.tab.view, "live");
+	await inPage('document.body.style.minHeight = ""; scrollTo(0, 0)');
+});
+
+it("shows a sharp picture once the page rests, and keeps it while only a text cursor blinks", async () => {
+	const seen: boolean[] = [];
+	const end = tab.watch({
+		state: () => {},
+		frame: (picture) => void seen.push(Buffer.from(picture.subarray(8, 12)).toString() === "WEBP"),
+	});
+	// The test page draws all the time, until it can't. Its text field has the focus.
+	await inPage('window.requestAnimationFrame = () => 0; document.querySelector("#i").focus()');
+	await until("sharp", () => seen.slice(-4).length === 4 && seen.slice(-4).every(Boolean));
+	const settled = seen.length;
+	await new Promise((resolve) => setTimeout(resolve, 2500));
+	assert.ok(seen.length > settled && seen.slice(settled).every(Boolean), "blinks, all sharp");
+	end();
+	await inPage("location.reload()");
+	await until("moving again", () => tab.tab.view === "live");
+});
+
+it("tells what is at a point, with a picture, for a comment on it", async () => {
+	await until("loaded", async () => (await page("document.readyState")) === "complete");
+	const box = JSON.parse(await page('JSON.stringify(document.querySelector("#b").getBoundingClientRect())'));
+	const picked = await tab.pick(box.x + 5, box.y + 5);
+	assert.equal(JSON.parse(picked.element).selector, "#b");
+	assert.deepEqual(picked.region, { x: box.x, y: box.y, width: box.width, height: box.height });
+	assert.equal(picked.jpeg.slice(0, 4), "/9j/");
+	assert.equal(picked.url, tab.tab.url);
+});
+
+it("tells which mouse pointer the page wants", async () => {
+	const put = (html: string) => inPage(`document.body.insertAdjacentHTML("beforeend", ${JSON.stringify(html)})`);
 	const at = (top: number, more = "") =>
 		`style="position:fixed;left:20px;top:${top}px;width:200px;height:20px;${more}"`;
 	await put(`<div id="pointers"><a href="#x" ${at(600)}><b>a link</b></a><p ${at(630, "margin:0")}>words</p>
@@ -115,13 +208,11 @@ it("tells which mouse pointer the page wants, without taking control", async () 
 	// Beside the words, on their line.
 	move(210, 640);
 	await until("no text there", () => tab.tab.cursor === "default");
-	assert.equal(tab.tab.control, "shared");
 	// Many at once: the last one counts.
 	for (let x = 0; x < 200; x++) move(x, 640);
 	move(30, 610);
 	await until("the last", () => tab.tab.cursor === "pointer");
-	await page.run(["eval", 'document.querySelector("#pointers").remove()']);
-	await page.close();
+	await inPage('document.querySelector("#pointers").remove()');
 });
 
 it("navigates in place and waits for the page", async () => {
@@ -185,15 +276,15 @@ it("reads the icons Ardia has, and passes any address on whole", async () => {
 	await machine.call("apply", { ops: [{ op: "tab.close", tabs: [id] }] });
 });
 
-it("switches tabs: the old one stays open, control stays the person's, and a failed switch changes nothing", async () => {
+it("switches tabs: the old one stays open, a paused agent stays paused, and a failed switch changes nothing", async () => {
 	const machine = shares.machine(session, host);
 	const [one, two] = [await machine.open(`${url}?one`), await machine.open(`${url}?two`)];
 	await shares.bind(session, host, { tab: one });
-	shares.get(session).take();
+	shares.get(session).pause();
 	await shares.bind(session, host, { tab: two });
 	tab = shares.get(session);
-	assert.deepEqual([tab.id, tab.tab.control], [two, "you"]);
-	tab.handBack();
+	assert.deepEqual([tab.id, tab.tab.control], [two, "paused"]);
+	tab.resume();
 	assert.equal(((await tab.agent("status", {})) as { url: string }).url, `${url}?two`);
 	await assert.rejects(shares.bind(session, host, { tab: "tab-gone" }));
 	assert.equal(shares.get(session), tab);
