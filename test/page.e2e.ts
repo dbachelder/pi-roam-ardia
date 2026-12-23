@@ -133,6 +133,16 @@ it("shares a tab from the pane, shows it live, and the agent and the person take
 	await browser.wait(`${surface}.firstElementChild.clientWidth >= ${filled.width - 2}`);
 	await browser.evaluate(`${surface}.scrollLeft = 0`);
 
+	// The pointer is the page's: over its heading's text, and beside it.
+	const picture = await browser.box("[aria-label='Live Ardia tab'] canvas");
+	for (const [x, wanted] of [
+		[40, "text"],
+		[380, "default"],
+	] as const) {
+		await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: picture.x + x, y: picture.y + 30 });
+		await browser.wait(`${surface}.firstElementChild.style.cursor === "${wanted}"`);
+	}
+
 	// The person clicks the page's button in the picture: control is theirs, the agent is refused until handed back.
 	const box = await browser.box("[aria-label='Live Ardia tab'] canvas");
 	const at = JSON.parse(

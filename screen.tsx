@@ -20,6 +20,8 @@ type Props = {
 	onZoom: (scale: number) => void;
 	/** The room there is for the picture, scrollbars left out. */
 	onRoom: (room: { width: number; height: number }) => void;
+	/** The mouse pointer the page wants. */
+	cursor?: string;
 	send: (input: PaneInput) => void;
 };
 
@@ -35,7 +37,7 @@ function modifiersOf(event: Modifiers): number {
  * The live tab: a picture of it that takes the mouse, the wheel and the keyboard. Where the picture is larger than the
  * pane, the wheel moves it first, and the page once the picture is at its edge.
  */
-export function Screen({ canvas, size, scale, onZoom, onRoom, send }: Props) {
+export function Screen({ canvas, size, scale, onZoom, onRoom, cursor, send }: Props) {
 	const surface = useRef<HTMLDivElement>(null);
 	const pressed = useRef(false);
 	function at(event: { clientX: number; clientY: number }) {
@@ -189,7 +191,7 @@ export function Screen({ canvas, size, scale, onZoom, onRoom, send }: Props) {
 				ref={canvas}
 				width={0}
 				height={0}
-				style={{ width: Math.floor(size.width * scale), height: Math.floor(size.height * scale) }}
+				style={{ cursor, width: Math.floor(size.width * scale), height: Math.floor(size.height * scale) }}
 			/>
 		</div>
 	);

@@ -89,6 +89,41 @@ it("pauses the agent while the person uses the page, and only then", async () =>
 	await tab.agent("click", { target: "#b" });
 });
 
+it("tells which mouse pointer the page wants, without taking control", async () => {
+	const page = await tab.machine.session("roam-test-pointer");
+	await page.run(["tab", tab.id]);
+	const put = (html: string) =>
+		page.run(["eval", `document.body.insertAdjacentHTML("beforeend", ${JSON.stringify(html)})`]);
+	const at = (top: number, more = "") =>
+		`style="position:fixed;left:20px;top:${top}px;width:200px;height:20px;${more}"`;
+	await put(`<div id="pointers"><a href="#x" ${at(600)}><b>a link</b></a><p ${at(630, "margin:0")}>words</p>
+		<i ${at(660, "cursor:url(x.png) 2 2, col-resize")}></i><i ${at(690, "cursor:none")}></i><input ${at(720)}>
+		<iframe ${at(750, "border:0")} srcdoc="<body style='margin:0'><a href='#y'>framed link</a>"></iframe></div>`);
+	const move = (x: number, y: number) =>
+		tab.input({ type: "input_mouse", eventType: "mouseMoved", x, y, button: "none", modifiers: 0 });
+	for (const [y, wanted] of [
+		[610, "pointer"],
+		[640, "text"],
+		[670, "col-resize"],
+		[700, "default"],
+		[730, "text"],
+		[758, "pointer"],
+	] as const) {
+		move(30, y);
+		await until(`${wanted} at ${y}`, () => tab.tab.cursor === wanted);
+	}
+	// Beside the words, on their line.
+	move(210, 640);
+	await until("no text there", () => tab.tab.cursor === "default");
+	assert.equal(tab.tab.control, "shared");
+	// Many at once: the last one counts.
+	for (let x = 0; x < 200; x++) move(x, 640);
+	move(30, 610);
+	await until("the last", () => tab.tab.cursor === "pointer");
+	await page.run(["eval", 'document.querySelector("#pointers").remove()']);
+	await page.close();
+});
+
 it("navigates in place and waits for the page", async () => {
 	const at = (await tab.agent("navigate", { url: `${url}?second` })) as { url: string };
 	assert.equal(at.url, `${url}?second`);

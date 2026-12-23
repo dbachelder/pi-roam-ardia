@@ -114,6 +114,8 @@ export type PaneState = {
 		readonly agentBusy: boolean;
 		readonly view: "starting" | "live" | "hidden" | "closed" | "lost";
 		readonly problem?: string;
+		/** The mouse pointer the page wants where the person last pointed, as CSS names it. */
+		readonly cursor?: string;
 	};
 };
 

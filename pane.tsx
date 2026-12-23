@@ -478,6 +478,7 @@ function Shared({ calls, tab, live, attempt, pick }: SharedProps) {
 					scale={scale}
 					onZoom={(to) => setZoom(clampZoom(to))}
 					onRoom={setRoom}
+					cursor={tab.cursor}
 					send={live.send}
 				/>
 				{cover && (

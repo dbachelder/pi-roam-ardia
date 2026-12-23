@@ -3,6 +3,7 @@
 // and one still running is cancelled and its answer dropped.
 
 import type { PaneInput, PaneState, ToolName } from "./contract.ts";
+import { cursorOf, cursorScript } from "./cursor.ts";
 import { HOLD_SECONDS, type Holds } from "./holds.ts";
 import { ArdiaError } from "./link.ts";
 import { type CommandSession, freePort, type Machine } from "./machine.ts";
@@ -41,6 +42,9 @@ export class SharedTab {
 	#idle: NodeJS.Timeout | undefined;
 	/** The pastes and chords still on their way. */
 	#typing: Promise<void> | undefined;
+	/** Where the person last pointed, while the page is still to be asked about it. */
+	#pointed: { x: number; y: number } | undefined;
+	#asking = false;
 	#held = 0;
 	#agents = 0;
 	#pause = new AbortController();
@@ -306,10 +310,34 @@ export class SharedTab {
 			void this.#typing.then(() => this.input(input));
 			return;
 		}
+		// Not while dragging: the pointer stays what it was.
+		if (input.type === "input_mouse" && (input.button === "none" || input.eventType === "mouseReleased")) {
+			this.#pointed = { x: input.x, y: input.y };
+			void this.#point();
+		}
 		if (input.type === "input_mouse" && input.eventType === "mouseMoved") {
 			if (this.#tab.control !== "you") return;
 		} else this.take();
 		if (this.#view?.socket.readyState === WebSocket.OPEN) this.#view.socket.send(JSON.stringify(input));
+	}
+
+	/** Asks the page which mouse pointer it wants, one question at a time, each about the latest place. */
+	async #point(): Promise<void> {
+		if (this.#asking) return;
+		this.#asking = true;
+		try {
+			while (this.#pointed && this.#tab.view === "live" && !this.#closed) {
+				const { x, y } = this.#pointed;
+				this.#pointed = undefined;
+				const session = await this.#commands();
+				const { result } = (await session.run(["eval", "--isolated", cursorScript(x, y)])) as { result?: unknown };
+				this.#set({ cursor: cursorOf(result) });
+			}
+		} catch {
+			// The pointer stays what it was; the next look says what is wrong with the tab.
+		} finally {
+			this.#asking = false;
+		}
 	}
 
 	async navigate(url: string): Promise<void> {
