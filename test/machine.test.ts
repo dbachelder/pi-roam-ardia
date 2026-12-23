@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -83,4 +83,29 @@ it("carries a port of one of Pi Roam's machines, both ways and byte for byte", a
 	const closed = once(socket, "close");
 	end();
 	await closed;
+});
+
+it("asks again when Ardia had no connection free, and never after any other failure", async (t) => {
+	const folder = mkdtempSync(join(tmpdir(), "ardia-full-"));
+	t.after(() => rmSync(folder, { recursive: true, force: true }));
+	const cli = join(folder, "ardia");
+	const asked = join(folder, "asked");
+	// Stands in for `ardia call`: turned away twice, in Ardia's words on macOS and on Linux, then as the method says.
+	writeFileSync(
+		cli,
+		`#!/bin/sh
+echo "$2" >> "${asked}"
+case $(wc -l < "${asked}" | tr -d ' ') in
+1) echo "ardia: Ardia didn't let this program control it (Too many programs are connected to Ardia)" >&2; exit 2;;
+2) echo "ardia: Ardia isn't running. (/x/ArdiaControl.sock: Connection reset by peer)" >&2; exit 2;;
+esac
+[ "$2" = works ] && echo '{"ok":true}' && exit
+echo "ardia: Ardia closed the connection" >&2; exit 2
+`,
+	);
+	chmodSync(cli, 0o755);
+	const machine = new Machine("here", here, cli);
+	assert.deepEqual(await machine.call("works", {}), { ok: true });
+	await assert.rejects(machine.call("drops", {}), /closed the connection/);
+	assert.equal(readFileSync(asked, "utf8"), "works\nworks\nworks\ndrops\n");
 });

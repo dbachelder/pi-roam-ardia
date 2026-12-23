@@ -180,6 +180,16 @@ it("shares more tabs at once than Ardia lets sessions hold", async () => {
 	await machine.call("apply", { ops: [{ op: "tab.close", tabs }] });
 });
 
+it("opens a tab while other programs take Ardia's connections", async () => {
+	const machine = shares.machine(session, host);
+	const others = Array.from({ length: 16 }, () => machine.call("tabs.list", {}));
+	const opened = shares.bind("busy" as SessionId, host, { url: `${url}?busy` });
+	await Promise.all([opened, ...others]);
+	const tab = shares.get("busy" as SessionId).id;
+	await shares.unbind("busy" as SessionId);
+	await machine.call("apply", { ops: [{ op: "tab.close", tabs: [tab] }] });
+});
+
 it("says a closed tab is closed", async () => {
 	await shares.bind(session, host, { url: `${url}?closing` });
 	tab = shares.get(session);
@@ -187,4 +197,7 @@ it("says a closed tab is closed", async () => {
 	await until("live", () => tab.tab.view === "live");
 	await tab.machine.call("apply", { ops: [{ op: "tab.close", tabs: [tab.id] }] });
 	await until("closed", () => tab.tab.view === "closed");
+	// Its command session ended too: one left behind keeps one of Ardia's few connections.
+	const left = await tab.machine.shell('exec "$1" browse session list', [process.env.PI_ROAM_ARDIA_CLI ?? "ardia"]);
+	assert.doesNotMatch(left, /roam-/);
 });

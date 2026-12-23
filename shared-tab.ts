@@ -80,7 +80,7 @@ export class SharedTab {
 				await this.#select(session);
 				return session;
 			} catch (error) {
-				session.kill();
+				await session.close();
 				throw error;
 			}
 		})();
@@ -178,7 +178,8 @@ export class SharedTab {
 		} catch (error) {
 			await this.#failed(error);
 		}
-		if (this.#viewers.size > 0 && !this.#closed) {
+		// A tab closed in Ardia doesn't come back: nothing is left to look at.
+		if (this.#viewers.size > 0 && !this.#closed && this.#tab.view !== "closed") {
 			clearTimeout(this.#timer);
 			this.#timer = setTimeout(() => void this.#tick(), TICK_MS);
 		}
@@ -199,7 +200,7 @@ export class SharedTab {
 		// The next look starts over: Ardia may have quit, slept or given the tab another page.
 		this.#held = 0;
 		this.#view?.end();
-		(await this.#session?.catch(() => undefined))?.kill();
+		await (await this.#session?.catch(() => undefined))?.close();
 		this.#session = undefined;
 		const gone = await this.machine.call("tabs.get", { tab: this.id }).then(
 			() => false,

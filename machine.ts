@@ -3,12 +3,16 @@
 // or relay is opened.
 
 import { createServer } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Place, ProfileTabs, TabIcon } from "./contract.ts";
 import { ArdiaError, type Link, type Program } from "./link.ts";
 
 const TIMEOUT_MS = 20_000;
 /** The largest page icon passed on, in base64 characters. */
 const ICON_LIMIT = 64 * 1024;
+/** Ardia admits eight connections at once, everyone's counted, and turns the next away before it reads a word. */
+const FULL = /Too many programs are connected|ArdiaControl\.sock: Connection reset by peer/;
+const FULL_WAIT_MS = 5000;
 /** Non-interactive shells often lack the folder the command installs into. */
 const PATH_LINE = `PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"`;
 
@@ -49,14 +53,22 @@ export class Machine {
 		if (code === 127) return new ArdiaError("The ardia command is not installed on that machine.", "no_command");
 		if (code === 255 && this.at.startsWith("ssh:"))
 			return new ArdiaError(`ssh could not reach ${this.at.slice(4)}: ${lastLine(text)}`, "ssh");
+		if (FULL.test(text))
+			return new ArdiaError("Too many programs are connected to Ardia at once. Try again in a moment.", "full");
 		return new ArdiaError(lastLine(text).replace(/^ardia call: /, "") || "Ardia failed on that machine.");
 	}
 
-	/** One method of Ardia's control socket. */
+	/** One method of Ardia's control socket. Turned away, it asks again for a while: that call was never read. */
 	async call(method: string, params: Readonly<Record<string, unknown>>): Promise<unknown> {
 		const script = `${PATH_LINE} exec "$@"`;
-		const out = await this.shell(script, [this.#cli, "call", method, "--params", JSON.stringify(params), "--json"]);
-		return JSON.parse(out);
+		const words = [this.#cli, "call", method, "--params", JSON.stringify(params), "--json"];
+		for (const until = Date.now() + FULL_WAIT_MS; ; await sleep(200)) {
+			try {
+				return JSON.parse(await this.shell(script, words));
+			} catch (error) {
+				if (!(error instanceof ArdiaError) || error.code !== "full" || Date.now() > until) throw error;
+			}
+		}
 	}
 
 	/** Ardia's profiles in its own order, each with its open web pages. Ardia itself leaves private windows out. */
@@ -96,10 +108,10 @@ export class Machine {
 			}
 		if (pages.size === 0) return [];
 		const asked = [...pages.keys()];
-		// One command per page, several at a time over the one connection. Each writes a file, so answers never mix.
+		// One command per page, three at a time: each takes one of the few connections Ardia admits. Each writes a file, so answers never mix.
 		const one = `n="\${2%% *}"; "$0" call favicons.get --params "\${2#* }" --json > "$1/$n" 2>/dev/null || rm -f "$1/$n"`;
 		const script = `${PATH_LINE}; d=$(mktemp -d) || exit 1; trap 'rm -rf "$d"' EXIT
-xargs -0 -n 1 -P 8 sh -c '${one}' "$1" "$d"
+xargs -0 -n 1 -P 3 sh -c '${one}' "$1" "$d"
 cd "$d" && for n in *; do [ -s "$n" ] && { printf '%s ' "$n"; tr -d '\\n' < "$n"; echo; }; done; exit 0`;
 		const input = asked.map((params, index) => `${index} ${params}\0`).join("");
 		const icons = new Map<string, string[]>();
@@ -127,7 +139,9 @@ cd "$d" && for n in *; do [ -s "$n" ] && { printf '%s ' "$n"; tr -d '\\n' < "$n"
 	async session(name: string): Promise<CommandSession> {
 		// The largest side of a frame; a frame is never larger than the page itself.
 		const limits = "AGENT_BROWSER_STREAM_MAX_WIDTH=1920 AGENT_BROWSER_STREAM_MAX_HEIGHT=1920";
-		const script = `${PATH_LINE} AGENT_BROWSER_STREAM_QUALITY=70 ${limits} exec "$@"`;
+		// Ardia keeps a session, and its connection, for an hour after a Pi that ended without closing it: two minutes do.
+		const idle = "AGENT_BROWSER_IDLE_TIMEOUT_MS=120000";
+		const script = `${PATH_LINE} AGENT_BROWSER_STREAM_QUALITY=70 ${limits} ${idle} exec "$@"`;
 		const words = ["sh", "-c", script, "sh", this.#cli, "browse", "--session", name, "stdio"];
 		const session = new CommandSession((code, text) => this.#failure(code, text));
 		await session.start(this.#link, words);
@@ -214,7 +228,7 @@ export class CommandSession {
 		}
 	}
 
-	/** Ends the session; its tab stays open. */
+	/** Ends the session in Ardia too, which `kill` alone does not; its tab stays open. */
 	async close(): Promise<void> {
 		await this.run(["close"], undefined, 3000).catch(() => {});
 		this.kill();

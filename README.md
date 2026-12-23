@@ -51,8 +51,8 @@ an instruction, not a lock; so is that a page's text is not to be obeyed. Share 
 ## Limits
 
 - On Linux and Windows Ardia doesn't draw a tab that is behind another one. The pane says so and offers **Show in Ardia**.
-- Ardia takes 16 connections at once, about three for each tab in use: five or so tabs can be shared and in view at the
-  same time.
+- Ardia admits eight connections at once, other programs' included, and a tab in use takes one or two. When it is full,
+  the plugin waits up to five seconds for a free one, then says so.
 - Private windows can't be shared.
 - Made for a mouse and a keyboard: on a phone you can watch, but scrolling and typing in the picture are not supported.
 
