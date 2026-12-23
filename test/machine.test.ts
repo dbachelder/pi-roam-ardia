@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { it } from "node:test";
 import { checkValue } from "@earendil-works/pi-roam/v1";
 import { PaneInput, Place } from "../contract.ts";
-import { here, throughRoam } from "../link.ts";
+import { here, throughRoam, unreached } from "../link.ts";
 import { Machine } from "../machine.ts";
 import { argvOf } from "../shared-tab.ts";
 import { roamHost } from "./roam-host.ts";
@@ -108,4 +108,12 @@ echo "ardia: Ardia closed the connection" >&2; exit 2
 	assert.deepEqual(await machine.call("works", {}), { ok: true });
 	await assert.rejects(machine.call("drops", {}), /closed the connection/);
 	assert.equal(readFileSync(asked, "utf8"), "works\nworks\nworks\ndrops\n");
+});
+
+it("says in plain words that a machine is offline", () => {
+	assert.equal(
+		unreached({ message: "radius: refused (machineOffline)" }).message,
+		"That machine is offline. It may be off or asleep.",
+	);
+	assert.match(unreached({ message: "x" }).message, /can't be reached now\. x$/);
 });

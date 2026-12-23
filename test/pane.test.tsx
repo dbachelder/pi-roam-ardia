@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
-import { fireEvent } from "@testing-library/dom";
+import { fireEvent, waitFor } from "@testing-library/dom";
 import type { PaneInput, PaneState } from "../contract.ts";
 import { ArdiaPane, addressOf, type Calls, type MachineChoice } from "../pane.tsx";
 import { Screen } from "../screen.tsx";
@@ -85,7 +85,7 @@ it("lists the open tabs by profile with their icons, narrows them, and shares th
 	const box = await page.screen.findByRole("textbox", { name: "Find a tab or enter an address" });
 	const work = await page.screen.findByRole("region", { name: "Work" });
 	assert.ok(page.screen.getByRole("region", { name: "Home" }).textContent.includes("News"));
-	assert.equal(work.querySelector("img")?.getAttribute("src"), "data:image/png;base64,AA==");
+	await waitFor(() => assert.equal(work.querySelector("img")?.getAttribute("src"), "data:image/png;base64,AA=="));
 	await page.user.type(box, "pull");
 	assert.equal(page.screen.queryByRole("region", { name: "Home" }), null);
 	await page.user.click(page.screen.getByText("Pull requests"));
@@ -130,6 +130,35 @@ it("opens on the first machine whose Ardia answers, and says why when a picked o
 	await page.user.selectOptions(machine, "Another host over SSH…");
 	await page.user.type(page.screen.getByRole("textbox", { name: "SSH host" }), "my-mac{Enter}");
 	await page.screen.findByText("no Ardia on ssh:my-mac");
+});
+
+it("asks again by itself when no machine answered, and says of each why", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const pass = async (ms: number) => {
+		t.mock.timers.tick(ms);
+		for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+	};
+	let awake = false;
+	const tabs = async (at: string) => {
+		if (at === "box") throw new Error("not installed");
+		if (!awake) throw new Error("offline");
+		return [];
+	};
+	// The last used first; the machine that wakes isn't the one the list ended on.
+	open({ tabs }, [MACHINES[2]!, MACHINES[0]!]);
+	for (let i = 0; i < 20 && !Socket.last?.onmessage; i++) await pass(5);
+	Socket.last!.onmessage!({ data: JSON.stringify({ hosts: [] }) });
+	await pass(1);
+	await pass(1);
+	const text = () => document.body.textContent;
+	assert.match(text(), /No Ardia answered.*My Mac: offline.*Linux box: not installed/);
+	await pass(4000);
+	assert.match(text(), /No Ardia answered/);
+	awake = true;
+	await pass(4000);
+	await pass(1);
+	assert.match(text(), /No web pages are open there/);
+	assert.equal(page.screen.getByRole<HTMLSelectElement>("combobox", { name: "Machine" }).value, "mac");
 });
 
 it("folds a profile, and shows its matches while searching", async () => {

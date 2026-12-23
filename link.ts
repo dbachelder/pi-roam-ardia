@@ -15,6 +15,13 @@ export class ArdiaError extends Error {
 	}
 }
 
+/** Why nothing runs on one of Pi Roam's machines now: its connection's own words are for logs. */
+export function unreached({ message }: { message: string }): ArdiaError {
+	if (message.includes("machineOffline"))
+		return new ArdiaError("That machine is offline. It may be off or asleep.", "offline");
+	return new ArdiaError(`That machine can't be reached now. ${message}`, "unreached");
+}
+
 /** What a program says: its output, its errors where they come apart, and its end (`null`: killed or cut off). */
 export type ProgramEvents = {
 	readonly out: (bytes: Uint8Array) => void;
@@ -160,21 +167,25 @@ export function throughRoam({ env, home, terminals }: MachineHost): Link & {
 		if (!terminals) throw new ArdiaError("That machine can't run programs to talk with.", "no_terminals");
 		let raw = false;
 		const { promise: isRaw, resolve: ready } = Promise.withResolvers<void>();
-		const terminal = await terminals.open({
-			cwd: home,
-			argv: words,
-			env: { TERM: "dumb" },
-			cols: 80,
-			rows: 24,
-			onData: (bytes) => {
-				if (raw) return out(bytes);
-				const at = bytes.indexOf(RAW);
-				if (at < 0) return;
-				raw = true;
-				ready();
-				if (at + 1 < bytes.length) out(bytes.subarray(at + 1));
-			},
-		});
+		const terminal = await terminals
+			.open({
+				cwd: home,
+				argv: words,
+				env: { TERM: "dumb" },
+				cols: 80,
+				rows: 24,
+				onData: (bytes) => {
+					if (raw) return out(bytes);
+					const at = bytes.indexOf(RAW);
+					if (at < 0) return;
+					raw = true;
+					ready();
+					if (at + 1 < bytes.length) out(bytes.subarray(at + 1));
+				},
+			})
+			.catch((error: Error) => {
+				throw unreached(error);
+			});
 		const ended = terminal.exited.catch(() => null);
 		void ended.then(end);
 		await Promise.race([isRaw, ended]);
@@ -188,10 +199,10 @@ export function throughRoam({ env, home, terminals }: MachineHost): Link & {
 			try {
 				if (input) {
 					const made = await env.createTempFile({ prefix: "ardia-" }, context);
-					if (!made.ok) throw new ArdiaError(made.error.message);
+					if (!made.ok) throw unreached(made.error);
 					file = made.value;
 					const written = await env.writeFile(file, input, context);
-					if (!written.ok) throw new ArdiaError(written.error.message);
+					if (!written.ok) throw unreached(written.error);
 				}
 				const ran = await env.exec(
 					file ? ["sh", "-c", 'f="$1"; shift; exec "$@" < "$f"', "sh", file, ...words] : words,
@@ -203,7 +214,7 @@ export function throughRoam({ env, home, terminals }: MachineHost): Link & {
 					},
 					context,
 				);
-				if (!ran.ok && ran.error.code !== "aborted") throw new ArdiaError(ran.error.message);
+				if (!ran.ok && ran.error.code !== "aborted") throw unreached(ran.error);
 				return { code: ran.ok ? ran.value.exitCode : null, out: texts.stdout, err: texts.stderr };
 			} finally {
 				if (file) await env.remove(file, { force: true }, BACKGROUND_CONTEXT);

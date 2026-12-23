@@ -111,6 +111,8 @@ const COLORS: Readonly<Record<string, string>> = {
 /** The icons read on this page, by place, and how long they are good for. */
 const readIcons = new Map<Place, { at: number; icons: ReadonlyMap<string, string> }>();
 const ICONS_MS = 60_000;
+/** How long after a failure the list is asked for again. */
+const AGAIN_MS = 4000;
 
 /** Where the person last shared a tab from, kept on this device. */
 const Last = ardiaWeb.pageSlot<Place | null>("place", {
@@ -153,6 +155,8 @@ function Picker({ calls, machines, hosts, attempt, over }: PickerProps) {
 	/** The profile a new tab opens in, once one was picked. */
 	const [into, setInto] = useState<string>();
 	const [failed, setFailed] = useState("");
+	/** What each place last said instead of its tabs. */
+	const [problems, setProblems] = useState<ReadonlyMap<Place, string>>(new Map());
 	/** The tab being shared, or "new". */
 	const [sharing, setSharing] = useState<string>();
 	const [filter, setFilter] = useState("");
@@ -161,26 +165,16 @@ function Picker({ calls, machines, hosts, attempt, over }: PickerProps) {
 			setProfiles(undefined);
 			setFailed("");
 			let current = true;
+			const said = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
 			calls.tabs(from).then(
 				(read) => current && setProfiles(read),
 				(reason: unknown) => {
 					if (!current) return;
+					setProblems((known) => new Map(known).set(from, said(reason)));
 					if (next) setSkipped((count) => count + 1);
-					else setFailed(reason instanceof Error ? reason.message : String(reason));
+					else setFailed(said(reason));
 				},
 			);
-			// Without them the list is as good: a globe stands in. Reading them takes the machine a few seconds of work.
-			const known = readIcons.get(from);
-			setIcons(known?.icons ?? new Map());
-			if (known === undefined || Date.now() - known.at > ICONS_MS)
-				calls.icons(from).then(
-					(read) => {
-						const icons = new Map(read.flatMap(({ icon, tabs }) => tabs.map((tab) => [tab, icon] as const)));
-						readIcons.set(from, { at: Date.now(), icons });
-						if (current) setIcons(icons);
-					},
-					() => {},
-				);
 			return () => {
 				current = false;
 			};
@@ -188,6 +182,47 @@ function Picker({ calls, machines, hosts, attempt, over }: PickerProps) {
 		[calls, next],
 	);
 	useEffect(() => (at === "" ? setFailed("There is no machine you may use here.") : load(at)), [load, at]);
+	// A machine that slept or an Ardia that was closed comes back by itself: ask again, quietly, until one answers.
+	useEffect(() => {
+		if (!failed || at === "") return;
+		let current = true;
+		let timer: ReturnType<typeof setTimeout>;
+		const again = async () => {
+			for (const from of document.hidden ? [] : picked === undefined && order.length > 0 ? order : [at]) {
+				const read = await calls.tabs(from).catch(() => undefined);
+				if (!current) return;
+				if (read === undefined) continue;
+				if (from !== at) return setSkipped(order.indexOf(from));
+				setFailed("");
+				return setProfiles(read);
+			}
+			timer = setTimeout(again, AGAIN_MS);
+		};
+		timer = setTimeout(again, AGAIN_MS);
+		return () => {
+			current = false;
+			clearTimeout(timer);
+		};
+	}, [failed, at, picked, order, calls]);
+	// After the list, which is as good without them: a globe stands in. Reading them takes the machine a few seconds.
+	const listed = profiles !== undefined;
+	useEffect(() => {
+		const known = readIcons.get(at);
+		setIcons(known?.icons ?? new Map());
+		if (!listed || (known !== undefined && Date.now() - known.at < ICONS_MS)) return;
+		let current = true;
+		calls.icons(at).then(
+			(read) => {
+				const icons = new Map(read.flatMap(({ icon, tabs }) => tabs.map((tab) => [tab, icon] as const)));
+				readIcons.set(at, { at: Date.now(), icons });
+				if (current) setIcons(icons);
+			},
+			() => {},
+		);
+		return () => {
+			current = false;
+		};
+	}, [calls, at, listed]);
 	const chosen = profiles?.find(({ id }) => id === into) ?? profiles?.find(({ isDefault }) => isDefault);
 	function share(open: Open) {
 		setSharing("tab" in open ? open.tab : "new");
@@ -315,9 +350,20 @@ function Picker({ calls, machines, hosts, attempt, over }: PickerProps) {
 			</form>
 			{failed ? (
 				<div className={styles.empty}>
-					<p>
-						{picked === undefined && order.length > 1 ? `No Ardia answered on your machines. ${failed}` : failed}
-					</p>
+					{picked === undefined && order.length > 1 ? (
+						<>
+							<p>No Ardia answered on your machines.</p>
+							{order.map((place) => (
+								<p key={place}>
+									<strong>{machines.find((machine) => machine.at === place)?.name ?? place.slice(4)}</strong>:{" "}
+									{problems.get(place)}
+								</p>
+							))}
+						</>
+					) : (
+						<p>{failed}</p>
+					)}
+					{at !== "" && <p>Trying again every few seconds.</p>}
 					{hosts.includes(at) && (
 						<button
 							type="button"

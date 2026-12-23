@@ -24,7 +24,7 @@ import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { checkAccess } from "./access.ts";
 import { Ardia, ArdiaToolsKind, TOOL_NAMES, TOOLS, type ToolName } from "./contract.ts";
-import { ArdiaError } from "./link.ts";
+import { ArdiaError, unreached } from "./link.ts";
 import { CLOSE_FORBIDDEN, serveLive } from "./live-socket.ts";
 import { messages } from "./messages.ts";
 import { ardiaPlugin } from "./plugin.ts";
@@ -65,10 +65,8 @@ export default defineFacet((host) => {
 			);
 			if (answer?.kind === ThisDevice.name) return "here";
 			const machine = await reachMachine(things, connections.value, session, thing, BACKGROUND_CONTEXT).catch(
-				(error: unknown) => {
-					throw new ArdiaError(
-						`That machine can't be reached now. ${error instanceof Error ? error.message : ""}`,
-					);
+				(error: Error) => {
+					throw unreached(error);
 				},
 			);
 			if (!machine) throw new ArdiaError("That machine is not available in this session.");
