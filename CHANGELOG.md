@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.1]
+
+- Releases are now built and published by GitHub Actions, and npm shows the commit each one came from. The plugin itself
+  is unchanged.
+
 ## [0.2.0]
 
 - You and the agent use the page at the same time: clicking or typing no longer stops the agent. **Pause Pi** and
