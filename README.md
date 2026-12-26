@@ -99,6 +99,10 @@ npm install --ignore-scripts
 npm run check && npm test && npm run test:page
 ```
 
+To release, raise the version in `package.json` (and its lockfile) and `plugin.json`, and add its section to
+`CHANGELOG.md`. Once that is on `main` and the checks pass, `.github/workflows/ci.yml` publishes it to npm and makes the
+GitHub release.
+
 `npm run test:e2e` drives a real Ardia. Use a throwaway one: `PI_ROAM_ARDIA_CLI` names a script that runs its `ardia`
 command, `ARDIA_TEST_URL` the page described in `test/e2e.ts`, and `CHROMIUM_BIN` a Chromium for the page test
 (with `PI_ROAM_BROWSER_TESTS=1`).

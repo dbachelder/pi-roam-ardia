@@ -1,6 +1,6 @@
 {
 	"name": "@dbachelder/pi-roam-ardia",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"description": "Your live Ardia tabs beside a Pi Roam chat, shared between you and the agent.",
 	"keywords": [
 		"pi-roam",
